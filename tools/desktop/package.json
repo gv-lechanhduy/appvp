@@ -1,0 +1,60 @@
+{
+  "name": "appvp",
+  "version": "1.0.0",
+  "description": "Bộ ứng dụng văn phòng, PDF, đồ họa chạy trên máy",
+  "main": "main.js",
+  "author": "ciro4c",
+  "license": "SEE LICENSE IN GIAY-PHEP.md",
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "scripts": {
+    "web": "node dong-goi-web.mjs",
+    "start": "electron .",
+    "dir": "electron-builder --win dir --x64 --publish never"
+  },
+  "build": {
+    "appId": "vn.appvp.app",
+    "productName": "appvp",
+    "copyright": "Xem GIAY-PHEP.md",
+    "directories": {
+      "output": "ra",
+      "buildResources": "icons"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "web",
+        "to": "web"
+      },
+      {
+        "from": "icons",
+        "to": "icons",
+        "filter": [
+          "*.ico"
+        ]
+      },
+      {
+        "from": "web/GIAY-PHEP.md",
+        "to": "../GIAY-PHEP.md"
+      }
+    ],
+    "electronLanguages": [
+      "vi",
+      "en-US"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "icon": "icons/appvp.ico"
+    }
+  }
+}

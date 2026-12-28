@@ -1,0 +1,367 @@
+<!doctype html>
+<!-- MH-001 MH-002 MH-003. Trang này cũng hiện MH-011 (hộp Mở, Lưu trong shared/puter-local.js) và là nội dung của MH-013 (cửa sổ do tools/desktop/main.js mở). MH-012 là trình cài tools/desktop/cai-dat.nsi. -->
+<html lang="vi" data-appvp="appvp">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>appvp</title>
+<meta name="description" content="Bộ ứng dụng chạy ngay trong trình duyệt: PDF, văn phòng, đồ họa, kỹ thuật, quản lý.">
+<link rel="icon" href="shared/icon.svg">
+<script src="shared/puter-local.js"></script>
+<script src="shared/danh-sach.js"></script>
+<script src="shared/lien-ket.js"></script>
+<style>
+@font-face{font-family:"Be Vietnam Pro";font-weight:400;font-display:swap;src:url(shared/fonts/be-vietnam-pro-latin-400-normal.woff2)format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:400;font-display:swap;src:url(shared/fonts/be-vietnam-pro-latin-ext-400-normal.woff2)format("woff2");unicode-range:U+0100-02BA,U+1E00-1E9F,U+20A0-20C0}
+@font-face{font-family:"Be Vietnam Pro";font-weight:400;font-display:swap;src:url(shared/fonts/be-vietnam-pro-vietnamese-400-normal.woff2)format("woff2");unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:"Be Vietnam Pro";font-weight:600;font-display:swap;src:url(shared/fonts/be-vietnam-pro-latin-600-normal.woff2)format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:600;font-display:swap;src:url(shared/fonts/be-vietnam-pro-latin-ext-600-normal.woff2)format("woff2");unicode-range:U+0100-02BA,U+1E00-1E9F,U+20A0-20C0}
+@font-face{font-family:"Be Vietnam Pro";font-weight:600;font-display:swap;src:url(shared/fonts/be-vietnam-pro-vietnamese-600-normal.woff2)format("woff2");unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+/* Trang vở ô ly: mực tím, dòng kẻ xanh, lề đỏ */
+:root{color-scheme:light dark;--giay:#fff;--muc:#2f2a72;--chu:#24224a;--mo:#5d5b80;--ke:#d3dcf4;--ke-dam:#b3c2ea;--le:#e2495b;--cham:#eef1fc;--o:24px;--rong-le:200px}
+@media (prefers-color-scheme:dark){:root{--giay:#1a1a30;--muc:#121226;--chu:#e8e8fa;--mo:#a9a9cc;--ke:#282a4a;--ke-dam:#363a63;--le:#f0677a;--cham:#26274a}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--giay);color:var(--chu);font:400 15px/24px "Be Vietnam Pro",system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--le);outline-offset:2px}
+
+#thanh{flex:none;display:flex;align-items:stretch;height:40px;background:var(--muc);color:#fff}
+#thanh button{border:0;background:none;color:inherit;height:100%}
+#nha{padding:0 18px;font-weight:600;font-size:17px;letter-spacing:-.02em}
+#the{flex:1;min-width:0;display:flex;overflow-x:auto;scrollbar-width:none}
+.the{display:flex;align-items:center;flex:none;border-left:1px solid #ffffff24;opacity:.75}
+.the.mo{opacity:1;background:#ffffff1f}
+.the img{width:18px;height:18px;margin-right:8px}
+.the .ten{display:flex;align-items:center;padding:0 4px 0 12px;white-space:nowrap}
+.the .dong{width:30px;font-size:16px}
+.the .dong:hover{background:#ffffff24}
+.phai{padding:0 16px!important;white-space:nowrap;border-left:1px solid #ffffff24!important}
+#thanh :focus-visible{outline-color:#fff;outline-offset:-3px}
+
+#khung{flex:1;min-height:0;position:relative}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
+[hidden]{display:none!important}
+
+#chinh{position:absolute;inset:0;overflow:auto;scroll-padding-top:24px}
+/* Lề đỏ chạy suốt trang như trang vở */
+.vo{position:relative;min-height:100%;padding-bottom:72px}.nhom{max-width:1240px}
+.vo::before{content:"";position:absolute;top:0;bottom:0;left:var(--rong-le);width:1px;background:var(--le)}
+.dau{margin-left:0;padding:48px 32px 48px calc(var(--rong-le) + 28px);background-image:linear-gradient(var(--ke-dam) 1px,transparent 1px),linear-gradient(90deg,var(--ke-dam) 1px,transparent 1px),linear-gradient(var(--ke) 1px,transparent 1px),linear-gradient(90deg,var(--ke) 1px,transparent 1px);background-size:96px 96px,96px 96px,24px 24px,24px 24px;background-position:calc(var(--rong-le)) 0;border-bottom:1px solid var(--ke-dam)}
+h1{margin:0 0 24px;font-weight:600;font-size:34px;line-height:48px;letter-spacing:-.025em}
+#tim{width:min(560px,100%);height:48px;padding:0 16px;border:2px solid var(--muc);border-radius:4px;background:var(--giay);font-size:17px}
+@media (prefers-color-scheme:dark){#tim{border-color:#8f8ce0}}
+.nhom{display:grid;grid-template-columns:var(--rong-le) minmax(0,1fr);padding-top:28px}
+.nhom h2{margin:0;padding:12px 20px 0;font-weight:600;font-size:15px;line-height:24px;text-align:right}
+.ds{list-style:none;margin:0;padding:0 24px 0 16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));align-content:start}
+.app{display:grid;grid-template-columns:44px 1fr;column-gap:12px;width:100%;padding:11px 12px;border:0;border-radius:6px;background:none;text-align:left}
+.app:hover,.app.chon{background:var(--cham)}
+.app img,.app .so{width:44px;height:44px;grid-row:span 2}
+.app b{font-weight:600}
+.app span{color:var(--mo);font-size:13.5px;line-height:20px}
+.nhanh{grid-column:2;display:flex;flex-wrap:wrap;gap:4px 8px;padding:8px 24px 0 28px}
+.nhanh button{border:1px solid var(--ke-dam);border-radius:4px;background:var(--giay);padding:4px 11px;font-size:14px}
+.nhanh button:hover{background:var(--cham)}
+.trong{padding:12px 28px;color:var(--mo)}
+
+dialog{border:0;border-radius:8px;padding:0;width:min(680px,94vw);max-height:86vh;color:var(--chu);background:var(--giay);box-shadow:0 24px 70px #12103a70}
+dialog::backdrop{background:#15133a80}
+dialog>div{padding:24px 28px 28px}
+dialog h2{margin:0 0 8px;font-size:21px;line-height:32px;font-weight:600}
+dialog h3{margin:24px 0 4px;font-size:15px;font-weight:600}
+dialog p{margin:0 0 12px;max-width:66ch}
+.hang{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.nut{border:1px solid var(--ke-dam);border-radius:4px;background:var(--giay);padding:7px 14px}
+.nut:hover{background:var(--cham)}
+.nut.chinh{background:var(--muc);border-color:var(--muc);color:#fff}
+@media (prefers-color-scheme:dark){.nut.chinh{background:#4c47ad;border-color:#4c47ad}}
+a.nut{text-decoration:none}.buoc{margin:0 0 12px;padding-left:22px;max-width:66ch}.buoc li{margin-bottom:6px}
+.nhac{margin:24px 32px 0 calc(var(--rong-le) + 28px)}.nhac .nut{margin-left:8px}.hong{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);z-index:5;background:var(--giay);color:var(--chu);border:1px solid var(--ke-dam);border-radius:8px;padding:20px 24px;width:min(420px,92vw)}.hong p{margin:0 0 12px}
+.files{max-height:34vh;overflow:auto;border-top:1px solid var(--ke-dam);margin:8px 0}
+.file{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--ke)}
+.file .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file small{color:var(--mo);font-size:13px;white-space:nowrap}
+#bao{min-height:24px;color:var(--mo);margin:8px 0 0}
+
+@media (max-width:760px){
+  :root{--rong-le:16px}
+  .dau{padding:28px 16px 32px 32px}h1{font-size:27px;line-height:36px;margin-bottom:16px}
+  .nhac{margin:20px 16px 0 32px}.nhac .nut{margin:8px 8px 0 0}
+  .nhom{display:block;padding-top:20px}.nhom h2{text-align:left;padding:0 0 4px 32px}
+  .ds{padding:0 8px 0 20px;grid-template-columns:1fr}.nhanh{padding:8px 16px 0 32px}
+  #nha{padding:0 14px}.phai{padding:0 12px!important}#tai{display:none}
+}
+</style>
+</head>
+<body>
+<header id="thanh">
+  <button id="nha" type="button" aria-label="Trang chính appvp">appvp</button>
+  <div id="the" role="group" aria-label="Ứng dụng đang mở"></div>
+  <button id="rieng" class="phai" type="button" hidden title="Mở app này trong tab trình duyệt riêng">Mở tab riêng</button>
+  <button id="tai" class="phai" type="button">Tải app cho Windows</button>
+  <button id="kho" class="phai" type="button">File và sao lưu</button>
+</header>
+<div id="khung">
+  <main id="chinh"><div class="vo">
+    <div class="dau">
+      <h1>Hôm nay làm gì?</h1>
+      <input id="tim" type="search" placeholder="Tìm: gộp pdf, bảng tính, sửa ảnh…" aria-label="Tìm ứng dụng" autocomplete="off" spellcheck="false">
+    </div>
+    <p id="nhac" class="nhac" hidden><span id="nhacchu"></span> <button class="nut chinh" id="nhacluu" type="button">Tải bản sao lưu</button> <button class="nut" id="nhacsau" type="button">Để sau</button></p>
+    <div id="ds"></div>
+  </div></main>
+</div>
+<div id="hong" class="hong" role="alert" hidden><p><b id="hongten"></b> không mở được. Dữ liệu của bạn vẫn còn.</p><button class="nut chinh" id="hongmo" type="button">Mở lại</button> <button class="nut" id="hongdong" type="button">Đóng</button></div>
+<dialog id="hop" aria-labelledby="hop-ten"><div>
+  <h2 id="hop-ten">File và sao lưu</h2>
+  <p>Mọi thứ bạn làm nằm trong trình duyệt của máy này. Xóa dữ liệu trình duyệt là mất, nên hãy sao lưu thường xuyên. Muốn chuyển sang máy khác thì sao lưu ở đây rồi khôi phục ở máy kia. Bản sao lưu không có mật khẩu, ai cầm file cũng xem được dữ liệu bên trong, nên hãy cất ở nơi riêng của bạn.</p>
+  <div class="hang">
+    <button class="nut chinh" id="saoluu" type="button">Tải bản sao lưu</button>
+    <button class="nut" id="khoiphuc" type="button">Khôi phục từ bản sao lưu</button>
+    <input type="file" id="tepsl" accept=".appvp" hidden>
+  </div>
+  <p id="bao" role="status"></p>
+  <h3>File đã lưu</h3>
+  <div class="files" id="files"></div>
+  <div class="hang"><button class="nut" id="themfile" type="button">Thêm file từ máy</button><input type="file" id="tepmoi" multiple hidden></div>
+  <h3>Về appvp</h3>
+  <p><span id="ban"></span> <button class="nut" id="xemban" type="button" hidden>Xem bản mới</button></p>
+  <p>Các app được đóng gói từ dự án mã nguồn mở The Everything Project của Puter Technologies Inc.; PDF Studio là app của bạn. Trợ lý trò chuyện, gửi email, chia sẻ và làm việc chung trực tuyến không dùng được trong bản này. <a href="GIAY-PHEP.md" target="_blank" style="color:inherit">Giấy phép</a></p>
+  <div class="hang" style="justify-content:flex-end"><button class="nut" id="donghop" type="button">Đóng</button></div>
+</div></dialog>
+<dialog id="hoptai" aria-labelledby="hoptai-ten"><div>
+  <h2 id="hoptai-ten">Tải appvp cho Windows</h2>
+  <p>Bản cài mở từng ứng dụng trong cửa sổ riêng như Office, chạy cả khi không có mạng, mở và lưu thẳng file trên ổ đĩa. Cần Windows 10 hoặc 11, 64-bit, không cần quyền quản trị.</p>
+  <div id="colink">
+    <ol class="buoc"><li><span id="buoctai">Bấm nút dưới đây.</span> Google Drive báo file quá lớn để quét virus thì chọn <b>Vẫn tải xuống</b>.</li><li>Mở <b>appvp-cai-dat.exe</b>. Windows hiện bảng xanh vì bản cài chưa có chữ ký số: chọn <b>More info</b>, rồi <b>Run anyway</b>.</li><li>Bấm <b>Cài đặt</b>, xong mở appvp từ Desktop hoặc Start.</li></ol>
+    <p>Dữ liệu trong trình duyệt không tự sang bản cài. Muốn mang theo thì tải bản sao lưu ở <b>File và sao lưu</b> rồi khôi phục trong bản cài.</p>
+  </div>
+  <p id="chualink">Chưa có link tải. Dán link Google Drive của file cài vào <b>shared/lien-ket.js</b> là nút này dùng được.</p>
+  <div class="hang" style="justify-content:flex-end"><button class="nut" id="dongtai" type="button">Đóng</button><a class="nut chinh" id="nuttai" target="_blank" rel="noopener">Tải bản cài</a></div>
+</div></dialog>
+<script>
+(function () {
+'use strict';
+var $ = function (id) { return document.getElementById(id); };
+var bo = function (s) { return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd'); };
+var APPS = {}; APPVP_GROUPS.forEach(function (g) { g[1].forEach(function (a) { APPS[a[0]] = { id: a[0], ten: a[1], mota: a[2], tim: bo(a[1] + ' ' + a[2] + ' ' + a[3] + ' ' + a[0]) }; }); });
+var hinh = function (id) { return 'shared/icons/' + id + '.png'; };
+function el(t, o) { var e = document.createElement(t); for (var k in o || {}) k === 'cls' ? (e.className = o[k]) : k.slice(0, 2) === 'on' ? (e[k] = o[k]) : k in e ? (e[k] = o[k]) : e.setAttribute(k, o[k]); [].slice.call(arguments, 2).forEach(function (c) { if (c != null) e.append(c); }); return e; }
+function nho(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('appvp:' + k)); localStorage.setItem('appvp:' + k, JSON.stringify(v)); } catch (e) { return null; } }
+
+/* ---------- danh sách ---------- */
+function dong(a) {
+  return el('li', {}, el('button', { cls: 'app', type: 'button', onclick: function () { mo(a.id); } },
+    el('img', { src: hinh(a.id), alt: '', width: 44, height: 44, loading: 'lazy' }), el('b', {}, a.ten), el('span', {}, a.mota)));
+}
+function nhom(ten, items, them) { return el('section', { cls: 'nhom' }, el('h2', {}, ten), el('ul', { cls: 'ds' }, ...items), them); }
+function nutPdf(t) { return el('button', { type: 'button', onclick: function () { mo('pdf-studio', t[0]); } }, t[1]); }
+function ve() {
+  var q = bo($('tim').value.trim()), ds = $('ds'); ds.replaceChildren();
+  if (q) {
+    var tu = q.split(/\s+/), khop = function (s) { return tu.every(function (t) { return s.indexOf(t) >= 0; }); };
+    var diem = function (a) { var t = bo(a.ten); return t.indexOf(q) === 0 ? 0 : t.indexOf(q) > 0 ? 1 : 2; };
+    var ap = Object.values(APPS).filter(function (a) { return khop(a.tim); }).sort(function (a, b) { return diem(a) - diem(b); });
+    var ct = APPVP_PDF_TOOLS.filter(function (t) { return khop(bo(t[1])); });
+    /* gõ "excel" là muốn mở bảng tính, gõ "pdf excel" mới là chuyển đổi */
+    var viec = ct.length ? el('section', { cls: 'nhom' }, el('h2', {}, 'Làm ngay'), el('div', { cls: 'nhanh' }, ...ct.map(nutPdf))) : null, pdf = q.indexOf('pdf') >= 0;
+    if (viec && pdf) ds.append(viec);
+    if (ap.length) ds.append(nhom('Ứng dụng', ap.map(dong)));
+    if (viec && !pdf) ds.append(viec);
+    if (!ap.length && !ct.length) ds.append(el('section', { cls: 'nhom' }, el('h2', {}, 'Kết quả'), el('p', { cls: 'trong' }, 'Không có app nào khớp. Thử từ ngắn hơn, ví dụ “pdf” hoặc “ảnh”.')));
+    var dau = ds.querySelector('button.app, .nhanh button'); if (dau) dau.classList.add('chon');
+    return;
+  }
+  var gan = (nho('gan') || []).filter(function (id) { return APPS[id]; }).slice(0, 4);
+  if (gan.length) ds.append(nhom('Vừa dùng', gan.map(function (id) { return dong(APPS[id]); })));
+  APPVP_GROUPS.forEach(function (g) {
+    ds.append(nhom(g[0], g[1].map(function (a) { return dong(APPS[a[0]]); }), g[0] === 'PDF' ? el('div', { cls: 'nhanh' }, ...APPVP_PDF_TOOLS.slice(0, 13).map(nutPdf)) : null));
+  });
+}
+$('tim').oninput = ve;
+$('tim').onkeydown = function (e) { if (e.key === 'Enter') { var b = $('ds').querySelector('.chon'); if (b) b.click(); } if (e.key === 'Escape') { this.value = ''; ve(); } };
+
+/* ---------- các app đang mở ---------- */
+var mos = {}, hien = null;
+function mo(id, cong) {
+  if (id === 'pdf') id = 'pdf-studio';
+  if (!APPS[id]) return ve0();
+  /* bản cài trên máy: mỗi app một cửa sổ riêng, như Office */
+  if (window.appvpDesktop) { ghi(id); window.appvpDesktop.openApp(id, cong || ''); return ve(); }
+  var m = mos[id];
+  if (!m) {
+    var f = el('iframe', { title: APPS[id].ten, allow: 'clipboard-read; clipboard-write; fullscreen; microphone; camera; midi; autoplay; display-capture' });
+    f.src = 'apps/' + id + '/index.html' + (cong ? '#' + cong : '');
+    var the = el('div', { cls: 'the' }, el('button', { cls: 'ten', type: 'button', onclick: function () { mo(id); } }, el('img', { src: hinh(id), alt: '' }), APPS[id].ten),
+      el('button', { cls: 'dong', type: 'button', 'aria-label': 'Đóng ' + APPS[id].ten, onclick: function () { dongApp(id); } }, '×'));
+    m = mos[id] = { f: f, the: the, sua: false }; $('khung').append(f); $('the').append(the); f.addEventListener('load', function () { soat(id, f); });
+  } else if (cong) nap(id, cong, m.hong);
+  ghi(id); chuyen(id);
+}
+/* Ứng dụng nạp xong mà vẫn trống sau vài giây thì báo, thay vì để khung trắng */
+function trong(f) { try { var b = f.contentDocument.body; return !b.innerText.trim() && !b.querySelector('canvas,svg,img,button,input,iframe'); } catch (e) { return false; } }
+function soat(id, f) {
+  var m = mos[id]; clearTimeout(m.hen);
+  /* đang báo vì khung trống thì soi lại đều, ứng dụng hiện ra là tự ẩn */
+  var xem = function () { if (mos[id] !== m || m.chac) return; var t = trong(f); if (t !== !!m.hong) { m.hong = t; veHong(); } if (t) m.hen = setTimeout(xem, 2000); };
+  m.hen = setTimeout(xem, 6000);
+}
+/* moi: nạp lại từ đầu; không thì chỉ đổi phần sau dấu # để việc đang sửa dở còn nguyên */
+function nap(id, cong, moi) {
+  var m = mos[id]; if (moi) { m.hong = m.chac = m.sua = false; m.ban = '?' + Date.now(); veHong(); }
+  m.f.src = 'apps/' + id + '/index.html' + (m.ban || '') + (cong ? '#' + cong : '');
+}
+function baoHong(id) { var m = mos[id]; m.hong = m.chac = true; veHong(); }
+function veHong() { var x = hien && mos[hien] && mos[hien].hong; $('hong').hidden = !x; if (x) $('hongten').textContent = APPS[hien].ten; }
+$('hongmo').onclick = function () { var m = mos[hien]; if (m.sua && !confirm('Mở lại ' + APPS[hien].ten + '? Phần chưa lưu sẽ mất.')) return; nap(hien, '', true); };
+$('hongdong').onclick = function () { mos[hien].hong = false; mos[hien].chac = true; veHong(); };
+function ghi(id) { var g = (nho('gan') || []).filter(function (x) { return x !== id; }); g.unshift(id); nho('gan', g.slice(0, 8)); }
+function chuyen(id) {
+  hien = id; $('chinh').hidden = !!id; $('rieng').hidden = !id;
+  for (var k in mos) { mos[k].f.hidden = k !== id; mos[k].the.classList.toggle('mo', k === id); }
+  document.title = id ? APPS[id].ten + ' – appvp' : 'appvp';
+  var h = id ? '#' + id : ''; if (location.hash !== h) history.replaceState(null, '', h || location.pathname + location.search);
+  veHong();
+  if (id) { mos[id].the.scrollIntoView({ inline: 'nearest', block: 'nearest' }); mos[id].f.focus(); } else ve();
+}
+function ve0() { chuyen(null); }
+function dongApp(id) {
+  var m = mos[id];
+  if (m.sua && !confirm('Đóng ' + APPS[id].ten + '? Phần chưa lưu sẽ mất.')) return;
+  m.f.remove(); m.the.remove(); delete mos[id]; if (hien === id) { var con = Object.keys(mos); chuyen(con.length ? con[con.length - 1] : null); }
+}
+addEventListener('message', function (e) { if (e.data && e.data.appvp === 'tai') moTai(); if (e.data && e.data.appvp === 'mo' && APPS[e.data.id]) mo(e.data.id); if (e.data && e.data.appvp === 'hong') for (var h in mos) if (mos[h].f.contentWindow === e.source) baoHong(h); if (e.data && e.data.appvp === 'sua') for (var k in mos) if (mos[k].f.contentWindow === e.source) mos[k].sua = true; });
+addEventListener('beforeunload', function (e) { for (var k in mos) if (mos[k].sua) { e.preventDefault(); e.returnValue = ''; return; } });
+addEventListener('hashchange', function () { var id = location.hash.slice(1); if (id === 'tai') { chuyen(hien); return moTai(); } if (id !== (hien || '')) id ? mo(id) : ve0(); });
+$('nha').onclick = function () { ve0(); $('tim').focus(); };
+$('rieng').onclick = function () { window.open('apps/' + hien + '/index.html', '_blank'); };
+
+/* ---------- nhắc sao lưu: có dữ liệu, dùng từ 7 ngày, chưa sao lưu trong 30 ngày ---------- */
+var NGAY = 864e5;
+function nhac(t) { $('nhacchu').textContent = t; $('nhac').hidden = !t; }
+/* có file, hoặc có dữ liệu của ứng dụng (ghi chú, khách hàng…) */
+async function coDuLieu() {
+  if ((await puter.fs.readdir('/me', { recursive: true })).some(function (f) { return !f.is_dir; })) return true;
+  var db = await hua(indexedDB.open('appvp')), n = await hua(db.transaction('kv').objectStore('kv').count()); db.close(); return n > 0;
+}
+async function soatSaoLuu() {
+  var gio = Date.now(), tu = nho('tu'), cuoi = nho('saoluu'), hoan = nho('hoan') || 0; if (!tu) { nho('tu', gio); return; }
+  if (gio - tu < 7 * NGAY || gio < hoan || cuoi && gio - cuoi < 30 * NGAY) return;
+  if (!(await coDuLieu().catch(function () { return false; }))) return;
+  nhac(cuoi ? 'Đã ' + Math.floor((gio - cuoi) / NGAY) + ' ngày bạn chưa sao lưu.' : 'Bạn chưa sao lưu lần nào. Xóa dữ liệu trình duyệt là mất hết.');
+}
+$('nhacsau').onclick = function () { nho('hoan', Date.now() + 7 * NGAY); nhac(''); };
+$('nhacluu').onclick = function () { $('kho').click(); $('saoluu').click(); };
+
+/* ---------- phiên bản ---------- */
+$('ban').textContent = 'Phiên bản ' + window.APPVP_BAN + '.';
+
+/* ---------- tải bản cài ---------- */
+var link = String(window.APPVP_LINK_TAI || '').trim(), so = /drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([\w-]{20,})/.exec(link);
+if (so) link = 'https://drive.google.com/uc?export=download&id=' + so[1];
+if (!/^https:\/\//.test(link)) link = '';
+if (/drive\.google\.com\/drive\/.*folders\//.test(link)) { $('nuttai').textContent = 'Mở thư mục tải'; $('buoctai').innerHTML = 'Bấm nút dưới đây. Trong thư mục Google Drive, bấm chuột phải vào <b>appvp-cai-dat.exe</b> rồi chọn <b>Tải xuống</b>.'; }
+$('tai').hidden = !!window.appvpDesktop; $('colink').hidden = $('nuttai').hidden = !link; $('chualink').hidden = !!link; if (link) $('nuttai').href = link;
+$('xemban').hidden = !window.appvpDesktop || !link; $('xemban').onclick = function () { window.open(link, '_blank', 'noopener'); };
+function moTai() { if (!window.appvpDesktop && !$('hoptai').open) $('hoptai').showModal(); }
+$('tai').onclick = moTai; $('dongtai').onclick = function () { $('hoptai').close(); };
+
+/* ---------- file và sao lưu ---------- */
+var bao = function (t) { $('bao').textContent = t; };
+var co = function (n) { return n > 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; };
+function taiVe(blob, ten) { var a = el('a', { href: URL.createObjectURL(blob), download: ten }); document.body.append(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 30000); }
+async function veFile() {
+  var all = (await puter.fs.readdir('/me', { recursive: true }).catch(function () { return []; })).filter(function (f) { return !f.is_dir && !/\/(\.?versions?|\.?history|backups?|\.?trash|snapshots?|recovery)\/|\/\d{4}-\d\d-\d\dT/i.test(f.path) && /\.(pdf|docx?|xlsx?|pptx?|csv|txt|md|html|png|jpe?g|webp|gif|svg|psd|mp3|wav|ogg|mp4|webm|dxf|step|stl|glb|ics|vcf|zip)$/i.test(f.name); }).sort(function (a, b) { return b.modified - a.modified; });
+  $('files').replaceChildren(...(all.length ? all.map(function (f) {
+    return el('div', { cls: 'file' }, el('span', { cls: 't', title: f.name }, f.name), el('small', {}, co(f.size)), el('button', { cls: 'nut', type: 'button', onclick: async function () { taiVe(await f.read(), f.name); } }, 'Tải về'),
+      el('button', { cls: 'nut', type: 'button', onclick: async function () { if (confirm('Xóa “' + f.name + '”? Không lấy lại được.')) { await f.delete(); veFile(); } } }, 'Xóa'));
+  }) : [el('p', { cls: 'trong', style: 'padding:12px 0' }, 'Chưa có file nào. File bạn lưu trong các app sẽ hiện ở đây.')]));
+}
+$('kho').onclick = function () { bao(''); $('hop').showModal(); veFile(); };
+$('donghop').onclick = function () { $('hop').close(); };
+$('themfile').onclick = function () { $('tepmoi').click(); };
+$('tepmoi').onchange = async function () { await puter.fs.upload(this.files, '/me/Documents'); this.value = ''; veFile(); };
+
+/* Bản sao lưu: "APPVP1" + độ dài phần mô tả (8 byte) + JSON + các khối nhị phân nối nhau */
+function dongGoi(manh) {
+  var off = 0, them = function (kind, buf, extra) { manh.push(buf); var r = Object.assign({ $: kind, o: off, n: buf.byteLength }, extra); off += buf.byteLength; return r; };
+  return async function ma(v) {
+    if (v === undefined) return { $: 'u' };
+    if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
+    if (typeof v === 'number') return isFinite(v) ? v : { $: 'n', v: String(v) };
+    if (typeof v === 'bigint') return { $: 'i', v: String(v) };
+    if (v instanceof Date) return { $: 'd', v: v.getTime() };
+    if (v instanceof Blob) return them('b', await v.arrayBuffer(), { t: v.type, f: v.name });
+    if (v instanceof ArrayBuffer) return them('a', v);
+    if (ArrayBuffer.isView(v)) return them('v', v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength), { c: v.constructor.name });
+    var i, r;
+    if (Array.isArray(v)) { r = []; for (i = 0; i < v.length; i++) r.push(await ma(v[i])); return r; }
+    if (v instanceof Map) return { $: 'm', v: await ma(Array.from(v)) };
+    if (v instanceof Set) return { $: 's', v: await ma(Array.from(v)) };
+    if (Object.prototype.toString.call(v) !== '[object Object]') return { $: 'u' };
+    r = {}; for (i in v) r[i] = await ma(v[i]); return '$' in r ? { $: 'o', v: Object.entries(r) } : r;
+  };
+}
+function moGoi(buf, goc) {
+  return function giai(v) {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(giai);
+    var lay = function () { return buf.slice(goc + v.o, goc + v.o + v.n); }, r, k;
+    switch (v.$) {
+      case undefined: r = {}; for (k in v) r[k] = giai(v[k]); return r;
+      case 'u': return undefined; case 'n': return Number(v.v); case 'i': return BigInt(v.v); case 'd': return new Date(v.v);
+      case 'b': return v.f ? new File([lay()], v.f, { type: v.t }) : new Blob([lay()], { type: v.t });
+      case 'a': return lay(); case 'v': return v.c === 'DataView' ? new DataView(lay()) : new self[v.c](lay());
+      case 'm': return new Map(giai(v.v)); case 's': return new Set(giai(v.v));
+      case 'o': return Object.fromEntries(v.v.map(function (e) { return [e[0], giai(e[1])]; }));
+    }
+  };
+}
+var hua = function (r) { return new Promise(function (ok, loi) { r.onsuccess = function () { ok(r.result); }; r.onerror = function () { loi(r.error); }; }); };
+$('saoluu').onclick = async function () {
+  bao('Đang gom dữ liệu…');
+  try {
+    var manh = [], ma = dongGoi(manh), kq = { luc: new Date().toISOString(), ls: {}, db: [] }, i;
+    for (i = 0; i < localStorage.length; i++) kq.ls[localStorage.key(i)] = localStorage.getItem(localStorage.key(i));
+    var ten = indexedDB.databases ? (await indexedDB.databases()).map(function (d) { return d.name; }) : ['appvp'];
+    for (var t of ten) {
+      var db = await hua(indexedDB.open(t)), d = { ten: t, v: db.version, kho: [] };
+      for (var s of Array.from(db.objectStoreNames)) {
+        var st = db.transaction(s).objectStore(s), k = { ten: s, kp: st.keyPath, ai: st.autoIncrement, ix: Array.from(st.indexNames).map(function (n) { var x = st.index(n); return [n, x.keyPath, x.unique, x.multiEntry]; }) };
+        var ks = hua(st.getAllKeys()), vs = hua(st.getAll()); ks = await ks; vs = await vs; k.dl = [];
+        for (i = 0; i < ks.length; i++) k.dl.push([await ma(ks[i]), await ma(vs[i])]);
+        d.kho.push(k);
+      }
+      db.close(); kq.db.push(d);
+    }
+    var json = new TextEncoder().encode(JSON.stringify(kq)), dau = new Uint8Array(14); dau.set(new TextEncoder().encode('APPVP1')); new DataView(dau.buffer).setFloat64(6, json.length);
+    var b = new Blob([dau, json].concat(manh)); taiVe(b, 'appvp-sao-luu-' + new Date().toLocaleDateString('sv') + '.appvp'); bao('Đã tải bản sao lưu (' + co(b.size) + '). Hãy cất ở nơi riêng của bạn, ví dụ Google Drive không chia sẻ.'); nho('saoluu', Date.now()); nhac('');
+  } catch (e) { console.error(e); bao('Không sao lưu được: ' + e.message); }
+};
+$('khoiphuc').onclick = function () { $('tepsl').click(); };
+$('tepsl').onchange = async function () {
+  var f = this.files[0]; this.value = ''; if (!f) return;
+  try {
+    var buf = await f.arrayBuffer(); if (new TextDecoder().decode(buf.slice(0, 6)) !== 'APPVP1') throw new Error('đây không phải bản sao lưu của appvp.');
+    var n = new DataView(buf).getFloat64(6), kq = JSON.parse(new TextDecoder().decode(buf.slice(14, 14 + n))), giai = moGoi(buf, 14 + n);
+    if (!confirm('Khôi phục bản sao lưu ngày ' + new Date(kq.luc).toLocaleString('vi-VN') + '? Dữ liệu cùng tên trong trình duyệt này sẽ bị ghi đè.')) return;
+    bao('Đang khôi phục…'); for (var id in mos) { mos[id].f.remove(); mos[id].the.remove(); delete mos[id]; }
+    for (var d of kq.db) {
+      var rq = indexedDB.open(d.ten, d.v);
+      rq.onupgradeneeded = function () { d.kho.forEach(function (k) { if (rq.result.objectStoreNames.contains(k.ten)) return; var o = rq.result.createObjectStore(k.ten, { keyPath: k.kp, autoIncrement: k.ai }); k.ix.forEach(function (x) { o.createIndex(x[0], x[1], { unique: x[2], multiEntry: x[3] }); }); }); };
+      var db = await hua(rq);
+      for (var k of d.kho) { if (!db.objectStoreNames.contains(k.ten)) continue; var tx = db.transaction(k.ten, 'readwrite'), st = tx.objectStore(k.ten); k.dl.forEach(function (r) { k.kp === null ? st.put(giai(r[1]), giai(r[0])) : st.put(giai(r[1])); }); await new Promise(function (ok, loi) { tx.oncomplete = ok; tx.onerror = tx.onabort = function () { loi(tx.error); }; }); }
+      db.close();
+    }
+    for (var x in kq.ls) if (!/^appvp:(tu|saoluu|hoan)$/.test(x)) localStorage.setItem(x, kq.ls[x]);
+    nho('saoluu', Date.parse(kq.luc) || Date.now());
+    bao('Đã khôi phục xong.'); veFile(); chuyen(null);
+  } catch (e) { console.error(e); bao('Không khôi phục được: ' + e.message); }
+};
+
+soatSaoLuu(); ve(); if (location.hash === '#tai') { chuyen(null); moTai(); } else if (location.hash.length > 1) mo(location.hash.slice(1)); else if (matchMedia('(min-width:761px)').matches) $('tim').focus();
+})();
+</script>
+</body>
+</html>

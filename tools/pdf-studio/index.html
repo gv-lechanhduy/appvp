@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- MH-005 MH-006 MH-007 MH-008 MH-009 MH-010 -->
+<html lang="vi" data-appvp="pdf-studio">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF</title>
+<link rel="icon" href="../../shared/icons/pdf-studio.png">
+<link rel="stylesheet" href="style.css">
+<script src="../../shared/puter-local.js"></script>
+</head>
+<body>
+<div class="app">
+<aside id="ben">
+  <button id="mo" type="button" title="Mở danh sách công cụ PDF">☰<br>Công cụ</button>
+  <div class="brand">PDF Studio</div>
+  <div id="nav"></div>
+  <details class="fonts"><summary>Phông chữ cho mục lục, watermark, số trang</summary>
+    <p>Mặc định dùng Tinos (giống Times New Roman). Muốn phông khác thì chọn file .ttf trên máy, ví dụ <code>C:\Windows\Fonts\arial.ttf</code>.</p>
+    <label>Thường <input type="file" id="fontfile" accept=".ttf,.otf"></label>
+    <label>Đậm (tùy chọn) <input type="file" id="fontbold" accept=".ttf,.otf"></label><div id="fontinfo"></div>
+  </details>
+  <div class="foot">Mọi thao tác chạy ngay trên máy, file không được gửi đi đâu.</div>
+</aside>
+<main>
+  <div id="panel"></div>
+  <div id="statusrow"><div id="bar"><i></i></div><div id="status" role="status"></div></div>
+  <div id="results"></div>
+</main>
+<div id="editor"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

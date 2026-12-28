@@ -1,0 +1,2154 @@
+--- a/src/pdf/index.html
++++ a/src/pdf/index.html
+@@ -1,5 +1,5 @@
+ <!doctype html>
+-<html lang="en">
++<html lang="vi">
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+@@ -56,7 +56,7 @@
+     </script>
+   </head>
+   <body>
+-    <a class="skip-link" href="#main">Skip to content</a>
++    <a class="skip-link" href="#main">Tới nội dung</a>
+     <!-- Glass fills for the command icons (src/glass-icons.css, copied from the Spreadsheet app): top-lit gradients whose stops are the
+          --ico-* tokens, so every theme retints them. Not display:none, which would disable the gradients. -->
+     <svg class="ico-defs" width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+--- a/src/pdf/src/appvp-office.js
++++ a/src/pdf/src/appvp-office.js
+@@ -0,0 +1,31 @@
++/*
++ * appvp: PDF -> Word, Excel, PowerPoint, HTML without the editor, for the tools in PDF Studio.
++ */
++import * as pdfjs from 'pdfjs-dist';
++import { exportDocument } from './core/export-office.js';
++import { textFreePages } from './core/slide-backgrounds.js';
++import { pageImage } from './print.js';
++import { PDFDocument } from 'pdf-lib';
++
++const open = (bytes, base) => {
++  pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf-worker.js', base).href;
++  return pdfjs.getDocument({ data: bytes.slice(), isEvalSupported: false, enableXfa: false, cMapUrl: `${base}pdfjs/cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}pdfjs/standard_fonts/`, wasmUrl: `${base}pdfjs/wasm/`, iccUrl: `${base}pdfjs/iccs/` });
++};
++globalThis.appvpPdfTo = async (bytes, format, { base, pages, title, singleSheet, convention, slideBackgrounds, onProgress, signal } = {}) => {
++  base = new URL(base, document.baseURI).href;
++  const task = open(bytes, base), pdf = await task.promise, spare = [];
++  let free = null, dates = null;
++  try {
++    const list = pages?.length ? pages : Array.from({ length: pdf.numPages }, (_, i) => i);
++    const out = await exportDocument(pdf, bytes, format, {
++      pages: list, signal, title, singleSheet, convention, slideBackgrounds, onProgress, onConvention: (c) => { if (c.dates) dates = c.dayFirst ? 'vi' : 'us'; },
++      renderPage: async (index, scale = 2, { text = true, areas, rotation } = {}) => {
++        if (!text && !free) free = (async () => { const t = open(await textFreePages(await PDFDocument.load(bytes, { updateMetadata: false }), list, { signal }), base); spare.push(t); return t.promise; })().catch(() => null);
++        const picture = await pageImage((!text && (await free)) || pdf, index, { areas, rotation, dpi: 72 * scale, type: 'image/png', signal });
++        const read = async (blob) => blob && new Uint8Array(await blob.arrayBuffer());
++        return areas ? Promise.all(picture.map(read)) : read(picture);
++      },
++    });
++    return { ...out, dates };
++  } finally { task.destroy(); spare.forEach((t) => t.destroy()); }
++};
+--- a/src/pdf/src/compare-view.js
++++ a/src/pdf/src/compare-view.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import './compare-view.css';
+ import { el, icon, iconButton, button, download } from './lib/ui.js';
+ import {
+@@ -544,7 +545,7 @@
+   function showList(show) {
+     side.hidden = !show;
+     listToggle.setAttribute('aria-pressed', String(show));
+-    listToggle.setAttribute('aria-label', 'Show list of changes');
++    listToggle.setAttribute('aria-label', T('Show list of changes'));
+     root.classList.toggle('list-hidden', !show);
+   }
+ 
+--- a/src/pdf/src/core/export-docx.js
++++ a/src/pdf/src/core/export-docx.js
+@@ -310,7 +310,9 @@
+ 
+   sectionProps(page, { type, columns, first, headers, change }) {
+     const landscape = page.width > page.height;
+-    const m = page.margins;
++    // Room below the last line: every page is its own section, so with a margin that ends exactly at
++    // the content one extra line of text would spill onto a page of its own.
++    const m = { ...page.margins, bottom: columns ? page.margins.bottom : Math.max(18, Math.min(page.margins.bottom - 14, 57)) };
+     let refs = '';
+     if (first && headers) {
+       if (headers.header) refs += `<w:headerReference w:type="default" r:id="${headers.header}"/>`;
+@@ -330,7 +332,7 @@
+         : Math.min(36, m.top / 2);
+     const footerDistance =
+       page.footerBottom != null
+-        ? Math.max(9, Math.min(page.height - page.footerBottom, m.bottom - 6))
++        ? Math.max(9, Math.min(page.height - page.footerBottom, page.margins.bottom - 6))
+         : Math.min(36, m.bottom / 2);
+     let cols = '<w:cols w:space="720"/>';
+     if (columns) {
+--- a/src/pdf/src/core/export-office.js
++++ a/src/pdf/src/core/export-office.js
+@@ -252,6 +252,8 @@
+     output = await writeXlsx(model, {
+       ...common,
+       singleSheet: options.singleSheet,
++      convention: options.convention,
++      onConvention: options.onConvention,
+     });
+   else if (format === 'pptx') {
+     let rendered = null;
+--- a/src/pdf/src/core/export-xlsx.js
++++ a/src/pdf/src/core/export-xlsx.js
+@@ -32,8 +32,42 @@
+   return (time - Date.UTC(1899, 11, 30)) / 86400000;
+ };
+ 
++/* appvp: 1.250.000,5 and 01/05/2026 mean different things in Vietnamese and American files.
++   The convention is read from the file itself, then from its language, before any cell is typed. */
++const MARKED = /[ăâđêôơư\u0300\u0301\u0303\u0309\u0323]/;
++const LABELS = /(?<!\p{L})(?:ngày|tháng|năm|số lượng|đơn giá|thành tiền|tổng cộng|tên hàng|khách hàng|hóa đơn|hoá đơn|địa chỉ|đơn vị|ghi chú)(?!\p{L})/u;
++const US = { dayFirst: false, dot: false };
++/** 192.168.100.200 is a network address, not a number with dots between thousands. */
++const isAddress = (t) => /^\d{1,3}(\.\d{1,3}){3}$/.test(t) && t.split('.').every((n) => +n < 256);
++export function readConvention(text, lang, choice) {
++  const count = (re) => (text.match(re) || []).length;
++  // A Vietnamese table label settles it. Otherwise one word in five must carry Vietnamese marks.
++  // Only words in lower case count: names of Vietnamese customers in an English file are capitalized.
++  const plain = text.normalize('NFC');
++  const words = plain.match(/(?<!\p{L})\p{Ll}+(?!\p{L})/gu) || [];
++  const marked = words.filter((w) => MARKED.test(w) || MARKED.test(w.normalize('NFD'))).length;
++  const viet = /^vi/i.test(lang || '') || LABELS.test(plain.toLowerCase()) || (marked > 2 && marked / words.length > 0.2);
++  const dates = [...text.matchAll(/(?<![\d/])(\d{1,2})\/(\d{1,2})\/\d{4}(?!\d)/g)];
++  if (choice === 'vi') return { dayFirst: true, dot: true, dates: dates.length };
++  if (choice === 'us') return { ...US, dates: dates.length };
++  const day = dates.filter((m) => +m[1] > 12).length;
++  const month = dates.filter((m) => +m[2] > 12).length;
++  const count3 = (re) => (text.match(re) || []).filter((x) => !isAddress(x)).length;
++  const dots = count3(/(?<![\d.,])\d{1,3}(?:(?:\.\d{3}){2,}|(?:\.\d{3})+,\d+)(?![.,]?\d)/g);
++  const commas = count(/(?<![\d.,])\d{1,3}(?:(?:,\d{3}){2,}|(?:,\d{3})+\.\d+)(?![.,]?\d)/g);
++  // Files that write 1.250.000 also write the day first.
++  return { dayFirst: day === month ? viet || dots > commas : day > month, dot: dots === commas ? viet : dots > commas, dates: dates.length };
++}
++const allText = (node, seen = new WeakSet()) => {
++  if (!node || typeof node !== 'object' || ArrayBuffer.isView(node) || seen.has(node)) return '';
++  seen.add(node);
++  if (Array.isArray(node) && node.some((x) => typeof x?.text === 'string'))
++    return node.map((x) => (x?.tab ? ' ' : x?.text || '')).join('') + '\n';
++  return Object.values(node).map((x) => allText(x, seen)).join('');
++};
++
+ /** A cell's typed value: numbers (with currency, percent, negatives in parentheses) and dates. */
+-export function parseCellValue(text) {
++export function parseCellValue(text, convention = US) {
+   const raw = String(text ?? '').trim();
+   if (!raw) return { type: 's', value: '' };
+   let t = raw.replace(/−/g, '-').replace(/\s+/g, ' ');
+@@ -43,10 +77,10 @@
+     const v = serial(+m[1], +m[2], +m[3]);
+     if (v != null) return { type: 'n', value: v, format: 'yyyy-mm-dd' };
+   }
+-  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t);
++  m = (convention.dayFirst ? /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/ : /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/).exec(t);
+   if (m) {
+-    const v = serial(+m[3], +m[1], +m[2]);
+-    if (v != null) return { type: 'n', value: v, format: 'm/d/yyyy' };
++    const v = convention.dayFirst ? serial(+m[3], +m[2], +m[1]) : serial(+m[3], +m[1], +m[2]);
++    if (v != null) return { type: 'n', value: v, format: convention.dayFirst ? 'dd/mm/yyyy' : 'm/d/yyyy' };
+   }
+   m = /^([A-Za-z]{3,9})\.? (\d{1,2}), (\d{4})$/.exec(t);
+   if (
+@@ -101,6 +135,17 @@
+       t = p[1].trim();
+     }
+   }
++  let unit = '';
++  const u = /^(.*\d)\s?(đồng|đ|₫|vnđ|vnd)\.?$/i.exec(t);
++  if (u) {
++    t = u[1];
++    unit = ` "${u[2]}"`;
++  }
++  if (convention.dot) {
++    if (isAddress(t)) return { type: 's', value: raw };
++    if (!/^(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$/.test(t)) return { type: 's', value: raw };
++    t = t.replace(/[.,]/g, (x) => (x === '.' ? ',' : '.'));
++  }
+   if (!/^(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$|^\.\d+$/.test(t)) return { type: 's', value: raw };
+   const digits = t.replace(/[,.]/g, '');
+   if (digits.length > 15 || (/^0\d/.test(t) && !t.includes('.'))) return { type: 's', value: raw };
+@@ -123,6 +168,7 @@
+     if (parens) format += `;(#,##0${zeros})`;
+   } else if (decimals) format = `0${zeros}`;
+   else format = null;
++  if (unit) format = (format || '0').replace(/^[^;]+/, `$&${unit}`);
+   return {
+     type: 'n',
+     value: Number(value.toFixed(Math.min(15, decimals + (percent ? 2 : 0)))),
+@@ -248,7 +294,7 @@
+ 
+ function placeBlock(sheet, block, styles, strings) {
+   const cellFor = (text, runs, { align, fill, header, size } = {}) => {
+-    const value = parseCellValue(text);
++    const value = parseCellValue(text, styles.convention);
+     const font = { ...styleOf(runs), size };
+     if (header) font.bold = true;
+     if (value.type === 'n')
+@@ -386,6 +432,8 @@
+ 
+ export async function writeXlsx(model, options = {}) {
+   const styles = new Styles();
++  styles.convention = readConvention(allText(model.pages), options.lang, options.convention);
++  options.onConvention?.(styles.convention);
+   styles.xf({ font: { bold: true } });
+   const strings = [];
+   const stringIndex = new Map();
+--- a/src/pdf/src/core/ocr.js
++++ a/src/pdf/src/core/ocr.js
+@@ -106,6 +106,7 @@
+ function drawable(font, text) {
+   let out = '';
+   for (const char of String(text ?? '')
++    .normalize('NFC')
+     .replace(/\s+/g, ' ')
+     .trim()) {
+     try {
+@@ -301,8 +302,11 @@
+   }
+ };
+ const contentRefs = (page) => {
+-  const contents = page.node.Contents();
+-  return contents instanceof PDFArray ? contents.asArray() : contents ? [contents] : [];
++  // The raw entry, not the looked-up stream: a stream written into the array itself instead of
++  // by reference makes a file other readers reject.
++  const entry = page.node.get(CONTENTS);
++  const contents = page.doc.context.lookup(entry);
++  return contents instanceof PDFArray ? contents.asArray() : contents ? [entry] : [];
+ };
+ const isOcrStream = (doc, ref) => {
+   const stream = doc.context.lookup(ref);
+--- a/src/pdf/src/digital-id-dialog.js
++++ a/src/pdf/src/digital-id-dialog.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, button, modal, download } from './lib/ui.js';
+ 
+ /**
+@@ -172,7 +173,7 @@
+       // takes it, so the keyboard is not sent back to the start of the page.
+       const fail = (message, field) => {
+         const feedback = dialog.querySelector('.dialog-error');
+-        feedback.textContent = message;
++        feedback.textContent = T(message);
+         feedback.hidden = false;
+         // The field to fix is marked as refused, for screen readers too, until it is changed.
+         for (const other of form.querySelectorAll('[aria-invalid]'))
+--- a/src/pdf/src/editor.js
++++ a/src/pdf/src/editor.js
+@@ -1,3 +1,4 @@
++import { T, speak } from './lib/vi.js';
+ import * as pdfjs from 'pdfjs-dist';
+ import workerUrl from 'virtual:pdf-worker-url';
+ import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+@@ -1022,7 +1023,7 @@
+   accessibilityReport.el.setAttribute('aria-labelledby', 'sidebar-tab-accessibility');
+   accessibilityReport.el.hidden = true;
+   // A file that claims PDF/A says so in a bar above the pages, as desktop editors do.
+-  const standardsText = el('span', { class: 'signature-bar-text' });
++  const standardsText = speak(el('span', { class: 'signature-bar-text' }));
+   const standardsBar = el(
+     'div',
+     { class: 'standards-bar tone-unknown', role: 'status', hidden: true },
+@@ -1125,7 +1126,7 @@
+     ['signatures', 'Signatures', 'signatures'],
+     ['accessibility', 'Accessibility check', 'Accessibility'],
+   ];
+-  const sidebarTitle = el('h2', {}, 'Pages');
++  const sidebarTitle = speak(el('h2', {}, 'Pages'));
+   const commentsBadge = el('span', { class: 'tab-count', hidden: true });
+   const visibleTabs = () =>
+     [...sidebarTabs.querySelectorAll('[role="tab"]')].filter((tab) => !tab.hidden);
+@@ -1203,10 +1204,10 @@
+     const title = SIDEBAR_TABS.find(([tab]) => tab === id)[1];
+     sidebarTitle.textContent = title;
+     // One landmark holds all three panels, so its name follows the tab that is open.
+-    sidebar.setAttribute('aria-label', `${title} panel`);
++    sidebar.setAttribute('aria-label', T(`${title} panel`));
+     const close = `Close ${title.toLowerCase()} panel`;
+-    sidebarClose.setAttribute('aria-label', close);
+-    sidebarClose.title = close;
++    sidebarClose.setAttribute('aria-label', T(close));
++    sidebarClose.title = T(close);
+     sidebarTabs.querySelectorAll('[role="tab"]').forEach((tab) => {
+       const on = tab.dataset.tab === id;
+       tab.setAttribute('aria-selected', String(on));
+@@ -1326,7 +1327,7 @@
+     // the page said it again, read out twice and covering the fields on a phone.
+     onCommit: () =>
+       finishDrafts().catch((error) => {
+-        if (destroyed || (!pageForms.error.hidden && pageForms.error.textContent === error.message))
++        if (destroyed || (!pageForms.error.hidden && pageForms.error.textContent === T(error.message)))
+           return;
+         toast(error.message || 'This action could not be completed.', { error: true });
+       }),
+@@ -1556,7 +1557,7 @@
+     designer.root,
+     pageImages.controls,
+   );
+-  const pageCaption = el('div', { class: 'page-caption' });
++  const pageCaption = speak(el('div', { class: 'page-caption' }));
+   const pageStackElement = el('div', { class: 'paper-wrap page-stack' }, paper, pageCaption);
+   const workspace = el(
+     'div',
+@@ -1698,6 +1699,7 @@
+     { class: 'tool-hint' },
+     forPointer('Click to select, drag to move, or double-click text to edit.'),
+   );
++  speak(hint);
+   const colorInput = el('input', {
+     type: 'color',
+     value: color,
+@@ -2075,9 +2077,9 @@
+       strikeout: 'Strike through selection',
+       redact: 'Mark selection for redaction',
+     }[markupKind.value];
+-    highlightButton.querySelector('span').textContent = label;
+-    highlightButton.setAttribute('aria-label', label);
+-    highlightButton.title = label;
++    highlightButton.querySelector('span').textContent = T(label);
++    highlightButton.setAttribute('aria-label', T(label));
++    highlightButton.title = T(label);
+   }
+   /** Choose the markup tool and its kind, as the comment tools do. */
+   async function setMarkup(kind) {
+@@ -2828,7 +2830,7 @@
+     setStepOff(zoomInButton, busy || !pdf || zoom >= ZOOM_LEVELS.at(-1) - 1e-9);
+     setStepOff(zoomOutButton, busy || !pdf || zoom <= ZOOM_LEVELS[0] + 1e-9);
+     setText(nameButton.querySelector('span'), name.replace(/\.pdf$/i, ''));
+-    nameButton.setAttribute('aria-label', `Rename ${name}`);
++    nameButton.setAttribute('aria-label', T(`Rename ${name}`));
+     // The name is clipped on narrow screens, so the tooltip carries it in full.
+     nameButton.title = name;
+     pageForms.setBusy(busy || !pageReady, { locked: !access().fill });
+@@ -2847,9 +2849,11 @@
+         'This PDF has document permissions. Select Protected to view them or unlock editing.',
+       );
+     protectionBadge.disabled = busy;
+-    protectionBadge.title = access().owner
+-      ? 'Protected. Change or remove the password and restrictions.'
+-      : 'View permissions or unlock editing with the permissions password.';
++    protectionBadge.title = T(
++      access().owner
++        ? 'Protected. Change or remove the password and restrictions.'
++        : 'View permissions or unlock editing with the permissions password.',
++    );
+     document.body.classList.toggle('pdf-restricted-print', !access().printHighQuality);
+     setText(
+       printNotice,
+@@ -2859,7 +2863,7 @@
+     );
+     setText(
+       saveStatus,
+-      activity
++      T(activity
+         ? activity
+         : saving
+           ? 'Saving…'
+@@ -2871,15 +2875,15 @@
+                 ? 'Saved to Puter'
+                 : downloadedRevision === session.revision
+                   ? 'Downloaded'
+-                  : 'Local file',
++                  : 'Local file'),
+     );
+     saveStatus.title = saveStatus.textContent;
+     saveButton.disabled = saving || busy;
+     // Without a session the button says what saving needs first.
+     const saveLabel = signedOut() ? 'Sign in to save' : path ? 'Save' : 'Save to Puter';
+-    setText(saveButton.querySelector('span'), saveLabel);
+-    saveButton.setAttribute('aria-label', saveLabel);
+-    saveButton.title = withShortcut(saveLabel, 'Mod+S');
++    setText(saveButton.querySelector('span'), T(saveLabel));
++    saveButton.setAttribute('aria-label', T(saveLabel));
++    saveButton.title = T(withShortcut(saveLabel, 'Mod+S'));
+     nameButton.disabled = busy || saving;
+     centerButton.disabled = busy || !pageReady;
+     highlightButton.disabled = busy || !pageReady || !(highlightSelection || highlightCaptureTimer);
+@@ -2905,7 +2909,7 @@
+       if (!pageInputDirty) pageInput.value = String(pageIndex + 1);
+       pageInput.max = String(pdf.numPages);
+       setText(pageTotal, `/ ${pdf.numPages}`);
+-      setText(statusPage, `${pdf.numPages} ${pdf.numPages === 1 ? 'page' : 'pages'}`);
++      setText(statusPage, T(`${pdf.numPages} ${pdf.numPages === 1 ? 'page' : 'pages'}`));
+     }
+     const destination = clampPageIndex(pendingNavigation?.index ?? pageIndex);
+     // Side by side, the buttons turn pairs: the other page of the pair on view is in sight.
+@@ -3050,8 +3054,8 @@
+         const commentsTab = sidebarTabs.querySelector('[data-tab="comments"]');
+         const shown = capped ? `${total.toLocaleString()} or more` : String(total);
+         const commentsLabel = total ? `Comments (${shown})` : 'Comments';
+-        commentsTab.setAttribute('aria-label', commentsLabel);
+-        commentsTab.setAttribute('title', commentsLabel);
++        commentsTab.setAttribute('aria-label', T(commentsLabel));
++        commentsTab.setAttribute('title', T(commentsLabel));
+       });
+       updateStatus();
+       await renderPage(retainedScale);
+@@ -4616,7 +4620,7 @@
+     selectedHighlight = highlights.find((h) => h.id === entry.id) || highlights[ordinal] || null;
+     if (!selectedHighlight) return;
+     renderHighlightTargets();
+-    properties.root.querySelector(`[aria-label="${control}"]`)?.focus({ preventScroll: true });
++    properties.root.querySelector(`[aria-label="${T(control)}"]`)?.focus({ preventScroll: true });
+   }
+   /** The selected markup's or note's panel as left, for a redraw of the page that clears it. */
+   function heldSelection() {
+@@ -4629,7 +4633,7 @@
+       kind,
+       id: kind === 'note' ? noteEdit.entry.id : selectedHighlight.id,
+       page: pageIndex,
+-      reply: properties.root.querySelector('[aria-label="Reply text"]')?.value ?? '',
++      reply: properties.root.querySelector(`[aria-label="${T('Reply text')}"]`)?.value ?? '',
+       label: held?.getAttribute('aria-label'),
+       // Or its place on the page, when that has the keyboard.
+       target: targets.contains(active) ? [...targets.children].indexOf(active) : -1,
+@@ -4653,7 +4657,7 @@
+       if (!selectedHighlight) return;
+       renderHighlightTargets();
+     }
+-    const reply = properties.root.querySelector('[aria-label="Reply text"]');
++    const reply = properties.root.querySelector(`[aria-label="${T('Reply text')}"]`);
+     if (reply && held.reply) reply.value = held.reply;
+     // Saving the note's words handed the keyboard to the page meanwhile.
+     if (!canFocusSelection(null)) return;
+@@ -6239,7 +6243,7 @@
+       edit.input.inert = edit.panel.inert = edit.handles.inert = false;
+       syncStyleButtons();
+       if (!edit.background) startTextPreview(edit);
+-      edit.error.textContent = error.message;
++      edit.error.textContent = T(error.message);
+       edit.error.hidden = false;
+       layoutTextEdit();
+       if (document.activeElement === document.body || document.activeElement === priorFocus)
+@@ -7301,7 +7305,7 @@
+     if (!again || destroyed || noteEdit || !['select', 'note'].includes(tool)) return;
+     await openNoteEditor({ entry: again, canFocus: () => false });
+     properties.root
+-      .querySelector(`.note-editor [aria-label="${control}"]`)
++      .querySelector(`.note-editor [aria-label="${T(control)}"]`)
+       ?.focus({ preventScroll: true });
+   }
+   function closeNoteEditor() {
+@@ -7364,7 +7368,7 @@
+       noteEdit = edit;
+       edit.panel.inert = false;
+       properties.show('note', edit.entry ? 'Note' : 'New note', edit.panel);
+-      edit.error.textContent = error.message;
++      edit.error.textContent = T(error.message);
+       edit.error.hidden = false;
+       if (document.activeElement === document.body || document.activeElement === priorFocus)
+         edit.textarea.focus({ preventScroll: true });
+@@ -7606,6 +7610,7 @@
+               'option',
+               {
+                 value: option,
++                raw: true,
+                 selected: Array.isArray(field.value)
+                   ? field.value.includes(option)
+                   : option === field.value,
+@@ -9966,7 +9971,7 @@
+       const patterns = patternBoxes.filter((entry) => entry.box.checked);
+       if (!text && !patterns.length) throw new Error('Enter text or choose a pattern to find.');
+       searchButton.disabled = true;
+-      status.textContent = 'Searching…';
++      status.textContent = T('Searching…');
+       try {
+         const doc = await PDFDocument.load(session.bytes, { updateMetadata: false });
+         found = [];
+@@ -11095,7 +11100,7 @@
+         signal: controller.signal,
+         onProgress: (done, total) => {
+           if (done < total) {
+-            progress.textContent = `Preparing page ${done + 1} of ${total}…`;
++            progress.textContent = T(`Preparing page ${done + 1} of ${total}…`);
+             return;
+           }
+           handing = true;
+@@ -11402,7 +11407,7 @@
+         total = 0;
+       for (const [k, index] of indices.entries()) {
+         controller.signal.throwIfAborted();
+-        progress.textContent = `Rendering page ${k + 1} of ${indices.length}…`;
++        progress.textContent = T(`Rendering page ${k + 1} of ${indices.length}…`);
+         // Layers turned off in the Layers panel are left out, as they are on screen.
+         const blob = await pageImage(thisPdf, index, {
+           dpi,
+@@ -12074,7 +12079,7 @@
+       const active = document.activeElement;
+       if (!destroyed && (active === document.body || properties.root.contains(active)))
+         [...properties.root.querySelectorAll('.annotation-props [aria-label]')]
+-          .find((node) => node.getAttribute('aria-label') === control)
++          .find((node) => node.getAttribute('aria-label') === T(control))
+           ?.focus({ preventScroll: true });
+     });
+     const panel = el(
+@@ -13104,8 +13109,8 @@
+           if (total)
+             bar.value =
+               phase === 'read' ? 0.9 * (finished / total) : 0.9 + 0.1 * (finished / total);
+-          progress.textContent =
+-            phase === 'read' ? `Reading pages (${finished} of ${total})…` : 'Comparing…';
++          progress.textContent = T(
++            phase === 'read' ? `Reading pages (${finished} of ${total})…` : 'Comparing…');
+         },
+       });
+       done = true;
+@@ -13244,9 +13249,9 @@
+         'aria-label': 'Password for the processed files',
+       }),
+     };
+-    controls.rotate.setAttribute('aria-label', 'Rotation');
+-    controls.pageNumbers.setAttribute('aria-label', 'Page number format');
+-    controls.compress.setAttribute('aria-label', 'File size level');
++    controls.rotate.setAttribute('aria-label', T('Rotation'));
++    controls.pageNumbers.setAttribute('aria-label', T('Page number format'));
++    controls.compress.setAttribute('aria-label', T('File size level'));
+     const steps = Object.entries(BATCH_STEP_LABELS).map(([type, label]) => ({
+       type,
+       box: el('input', { type: 'checkbox', id: `batch-step-${type}` }),
+@@ -13360,7 +13365,7 @@
+         codec: createImageCodec(loadPdf),
+         onProgress: ({ file, step, index, files }) => {
+           bar.value = index;
+-          progress.textContent = `${file} (${index + 1} of ${files}): ${step}…`;
++          progress.textContent = T(`${file} (${index + 1} of ${files}): ${step}…`);
+         },
+         recognize: async (bytes, page, { pageNeedsOcr }) => {
+           let task = opened.get(bytes);
+@@ -13383,7 +13388,7 @@
+             signal: controller.signal,
+             annotations: false,
+           });
+-          return ocrEngine.recognize(picture, { signal: controller.signal });
++          return ocrEngine.recognize(picture, { lang: 'vie+eng', signal: controller.signal });
+         },
+       });
+       // The open PDF is worked on without its password. Its copy is locked again as every other
+@@ -13556,13 +13561,22 @@
+       ],
+       '300',
+     );
++    const language = selectInput(
++      'ocr-language',
++      [
++        ['vie+eng', 'Tiếng Việt + English'],
++        ['vie', 'Tiếng Việt'],
++        ['eng', 'English'],
++      ],
++      'vie+eng',
++    );
+     const form = el(
+       'form',
+       { class: 'stack' },
+       el(
+         'p',
+         { class: 'muted' },
+-        'Text found in scanned pages becomes selectable and searchable. The pages look the same; recognition runs on this device. Language: English.',
++        'Text found in scanned pages becomes selectable and searchable. The pages look the same; recognition runs on this device.',
+       ),
+       el(
+         'label',
+@@ -13570,14 +13584,14 @@
+         el('span', {}, 'Skip pages that already have text'),
+         skip,
+       ),
+-      el('div', { class: 'field-grid' }, labeled('ocr-dpi', 'Resolution', dpi)),
++      el('div', { class: 'field-grid' }, labeled('ocr-language', 'Language', language), labeled('ocr-dpi', 'Resolution', dpi)),
+       el('p', { class: 'muted' }, 'Pages'),
+       choices.list,
+     );
+     const apply = safe(async () => {
+       const pages = [...new Set(choices.indices())].sort((a, b) => a - b);
+       d.close();
+-      await recognizeText(pages, { skipText: skip.checked, dpi: Number(dpi.value) });
++      await recognizeText(pages, { skipText: skip.checked, dpi: Number(dpi.value), lang: language.value });
+     });
+     form.onsubmit = (e) => {
+       e.preventDefault();
+@@ -13588,7 +13602,7 @@
+       button('Recognize text', null, apply, 'btn primary'),
+     ]);
+   }
+-  async function recognizeText(pages, { skipText = true, dpi = 300 } = {}) {
++  async function recognizeText(pages, { skipText = true, dpi = 300, lang = 'vie+eng' } = {}) {
+     requireAccess('edit');
+     if (busy || destroyed || !pdf) return;
+     if (!(await confirmSignedEdit())) return;
+@@ -13613,7 +13627,7 @@
+       ocrEngine ??= createOcrEngine();
+       // Pages that have text are passed over; a long document of them showed no progress at
+       // all while they were looked through.
+-      if (skipText) progress.textContent = 'Looking for pages without text…';
++      if (skipText) progress.textContent = T('Looking for pages without text…');
+       for (const [k, index] of pages.entries()) {
+         controller.signal.throwIfAborted();
+         const page = await thisPdf.getPage(index + 1);
+@@ -13625,7 +13639,7 @@
+             continue;
+           }
+         }
+-        progress.textContent = `Recognizing page ${index + 1} (${k + 1} of ${pages.length})…`;
++        progress.textContent = T(`Recognizing page ${index + 1} (${k + 1} of ${pages.length})…`);
+         // Only the page is read: the words of comments and form fields are not part of the
+         // scan, and would stay behind as page text after they change or are removed.
+         const picture = await pageImage(thisPdf, index, {
+@@ -13635,6 +13649,7 @@
+           annotations: false,
+         });
+         const result = await ocrEngine.recognize(picture, {
++          lang,
+           signal: controller.signal,
+           onProgress: (fraction) => {
+             bar.value = (k + fraction) / pages.length;
+@@ -13814,12 +13829,12 @@
+           bar.value = total ? finished / total : 0;
+           // The steps are the pages, then any slide pictures, then writing the file.
+           const count = pages.length;
+-          progress.textContent =
++          progress.textContent = T(
+             finished < count
+               ? `Page ${finished + 1} of ${count}…`
+               : finished < total - 1
+                 ? `Drawing slide ${finished - count + 1} of ${count}…`
+-                : 'Writing the file…';
++                : 'Writing the file…');
+         },
+         renderPage: async (index, scale = 2, { text = true, areas, rotation } = {}) => {
+           const free = text ? null : await textFreePdf(source);
+@@ -13913,7 +13928,7 @@
+         preview();
+       });
+     list.addEventListener('change', preview);
+-    const summary = el('p', { class: 'muted', role: 'status' });
++    const summary = speak(el('p', { class: 'muted', role: 'status' }));
+     const plan = () => {
+       const mode = list.querySelector('input:checked')?.value || 'each';
+       const ranges = splitRanges(count, {
+@@ -14254,7 +14269,7 @@
+     // permission to navigate. An explicit search action can claim it again later.
+     if (!takeNavigation && pendingNavigation) request.navigation = null;
+     pendingSearch = request;
+-    searchCount.textContent = 'Searching…';
++    searchCount.textContent = T('Searching…');
+     if (delay) searchTimer = setTimeout(() => findText(request), delay);
+     else findText(request);
+   }
+@@ -14308,17 +14323,17 @@
+         else {
+           // Keep the results available, but a newer page choice owns navigation.
+           const total = totalMatches();
+-          searchCount.textContent = `${total} ${total === 1 ? 'match' : 'matches'}`;
++          searchCount.textContent = T(`${total} ${total === 1 ? 'match' : 'matches'}`);
+           markSearch();
+         }
+       } else {
+-        searchCount.textContent = 'No matches';
++        searchCount.textContent = T('No matches');
+         markSearch();
+       }
+     } catch {
+       if (isCurrent()) {
+         pendingSearch = null;
+-        searchCount.textContent = 'Search unavailable';
++        searchCount.textContent = T('Search unavailable');
+       }
+     }
+   }
+@@ -14361,7 +14376,7 @@
+   }
+   /** Count, mark and go to the active match. */
+   function showActiveMatch() {
+-    searchCount.textContent = `${activeMatch + 1} of ${totalMatches()}`;
++    searchCount.textContent = T(`${activeMatch + 1} of ${totalMatches()}`);
+     const { page } = locateMatch(activeMatch);
+     // A same-page match is still a navigation choice when an older request is pending.
+     if (page === pageIndex && !pendingNavigation) markSearch();
+@@ -14986,6 +15001,11 @@
+     get name() {
+       return name;
+     },
++    /** appvp: a copy of the PDF as it is now, for the tools beside the editor. */
++    copyBytes: async () => {
++      await finishDrafts();
++      return exportBytes();
++    },
+     // Leaving asks to save; one already under way is awaited, and its own caller reports a
+     // failure. The caller then checks `dirty` to see whether the PDF was saved.
+     save: () =>
+--- a/src/pdf/src/form-layer.js
++++ a/src/pdf/src/form-layer.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el } from './lib/ui.js';
+ import { FormDraft, formWidgets, formWidgetLayout, tabOrderedWidgets } from './core/form-draft.js';
+ import { formattedText, specialFormatOf } from './core/form-format.js';
+@@ -163,7 +164,7 @@
+   }
+   function showError(message, { focus = true, field = null } = {}) {
+     error.hidden = false;
+-    error.textContent = message;
++    error.textContent = T(message);
+     invalidField = widgets.some((widget) => widget.name === field) ? field : null;
+     sync();
+     const widget = widgets.find(isInvalid);
+--- a/src/pdf/src/image-layer.js
++++ a/src/pdf/src/image-layer.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, button, iconButton } from './lib/ui.js';
+ import { matrix } from './core/text-edit.js';
+ import { pathColorHex } from './core/path-edit.js';
+@@ -283,7 +284,7 @@
+     const message = properties.querySelector('.image-error');
+     if (message) {
+       message.hidden = false;
+-      message.textContent = error.message;
++      message.textContent = T(error.message);
+       layout();
+     }
+   }
+@@ -899,13 +900,13 @@
+     });
+     const panel = properties.querySelector('.image-edit-panel');
+     for (const [i, label] of ['width', 'height'].entries()) {
+-      const input = panel.querySelector(`[aria-label="${title()} ${label} in points"]`);
++      const input = panel.querySelector(`[aria-label="${T(`${title()} ${label} in points`)}"]`);
+       if (syncInputs || document.activeElement !== input)
+         input.value = input.defaultValue = String(
+           Number((Math.hypot(...m.slice(i * 2, i * 2 + 2)) * viewport.userUnit).toFixed(2)),
+         );
+     }
+-    const angle = panel.querySelector(`[aria-label="${title()} rotation in degrees"]`);
++    const angle = panel.querySelector(`[aria-label="${T(`${title()} rotation in degrees`)}"]`);
+     if (angle && (syncInputs || document.activeElement !== angle))
+       angle.value = angle.defaultValue = String(shownAngle(rotation()));
+     preview.hidden = !dirty() || !bitmap;
+--- a/src/pdf/src/lib/ui.js
++++ a/src/pdf/src/lib/ui.js
+@@ -264,16 +264,19 @@
+     draggable: 'false',
+   });
+ }
++import { T } from './vi.js';
++const SPOKEN = new Set(['title', 'placeholder', 'alt', 'label']);
+ export function el(tag, attrs = {}, ...children) {
+   const node = document.createElement(tag);
+   for (const [key, value] of Object.entries(attrs)) {
++    if (key === 'raw') continue; // words from the user's own file are shown as they are
+     if (key.startsWith('on')) node.addEventListener(key.slice(2).toLowerCase(), value);
+     else if (key === 'class') node.className = value;
+-    else if (key === 'text') node.textContent = value;
+-    else if (key.startsWith('aria-') && value != null) node.setAttribute(key, String(value));
+-    else if (value !== false && value != null) node.setAttribute(key, value === true ? '' : value);
++    else if (key === 'text') node.textContent = T(value);
++    else if (key.startsWith('aria-') && value != null) node.setAttribute(key, key === 'aria-label' || key === 'aria-description' ? T(String(value)) : String(value));
++    else if (value !== false && value != null) node.setAttribute(key, value === true ? '' : SPOKEN.has(key) ? T(value) : value);
+   }
+-  node.append(...children.flat().filter((c) => c != null && c !== false));
++  node.append(...children.flat().filter((c) => c != null && c !== false).map((c) => (typeof c === 'string' && !attrs.raw ? T(c) : c)));
+   return node;
+ }
+ export function button(label, glyph, onClick, className = 'btn', attrs = {}) {
+@@ -323,7 +326,7 @@
+     const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+     const feedback = dialog?.querySelector('.dialog-error');
+     if (feedback) {
+-      feedback.textContent = message;
++      feedback.textContent = T(message);
+       feedback.hidden = false;
+       feedback.scrollIntoView({ block: 'nearest' });
+       node.hidden = true;
+@@ -346,7 +349,7 @@
+   node.textContent = '';
+   node.hidden = false;
+   requestAnimationFrame(() => {
+-    if (sequence === toastSequence && !node.hidden) node.textContent = message;
++    if (sequence === toastSequence && !node.hidden) node.textContent = T(message);
+   });
+   if (persist) return sequence;
+   toastTimer = setTimeout(() => {
+--- a/src/pdf/src/lib/vi.js
++++ a/src/pdf/src/lib/vi.js
+@@ -0,0 +1,1025 @@
++/** appvp: the interface in Vietnamese. Text not listed here is shown as written. */
++const WORDS = {
++ "Balanced": "Cân bằng",
++ "Higher quality": "Nét hơn",
++ "Smallest file": "File nhỏ nhất",
++ "Tab order: by columns": "Thứ tự Tab: theo cột",
++ "Tab order: by rows": "Thứ tự Tab: theo hàng",
++ "This page as a picture": "Trang này thành ảnh",
++ "Back to all tools": "Về tất cả công cụ",
++ "Accessibility": "Trợ năng",
++ "Add": "Thêm",
++ "Alignment": "Căn lề",
++ "All": "Tất cả",
++ "Allowed": "Cho phép",
++ "Angle": "Góc",
++ "Appearance": "Giao diện",
++ "Apply": "Áp dụng",
++ "Apps": "Ứng dụng",
++ "Area": "Vùng",
++ "Arrow": "Mũi tên",
++ "Attachments": "File đính kèm",
++ "Author": "Tác giả",
++ "Bold": "Đậm",
++ "Bookmark": "Dấu trang",
++ "Bookmarks": "Dấu trang",
++ "Button": "Nút",
++ "Callout": "Chú thích có mũi tên",
++ "Cancel": "Hủy",
++ "Center": "Giữa",
++ "Certificate": "Chứng thư số",
++ "Certified": "Đã chứng nhận",
++ "Certify": "Chứng nhận",
++ "Certifying…": "Đang chứng nhận…",
++ "Changes": "Thay đổi",
++ "Check": "Kiểm tra",
++ "Circle": "Hình tròn",
++ "Clear": "Xóa",
++ "Clockwise": "Theo chiều kim đồng hồ",
++ "Close": "Đóng",
++ "Cloud": "Đám mây",
++ "Collapse": "Thu gọn",
++ "Color": "Màu",
++ "Combine": "Ghép",
++ "Commands": "Lệnh",
++ "Comment": "Ghi chú",
++ "Comments": "Ghi chú",
++ "Compare": "So sánh",
++ "Comparing…": "Đang so sánh…",
++ "Continue": "Tiếp tục",
++ "Convert": "Chuyển đổi",
++ "Copy": "Sao chép",
++ "Counterclockwise": "Ngược chiều kim đồng hồ",
++ "Create": "Tạo",
++ "Created": "Ngày tạo",
++ "Crop": "Cắt trang",
++ "Cross": "Dấu X",
++ "Customize": "Tùy chỉnh",
++ "Default": "Mặc định",
++ "Delete": "Xóa",
++ "Details": "Chi tiết",
++ "Diagonal": "Chéo",
++ "Distance": "Khoảng cách",
++ "Document": "Tài liệu",
++ "Done": "Xong",
++ "Download": "Tải xuống",
++ "Downloaded": "Đã tải xuống",
++ "Draw": "Vẽ",
++ "Drawing": "Hình vẽ",
++ "Dropdown": "Danh sách thả xuống",
++ "Duplicate": "Nhân đôi",
++ "Edit": "Sửa",
++ "Ellipse": "Hình elip",
++ "Encrypting…": "Đang mã hóa…",
++ "English": "Tiếng Anh",
++ "Expand": "Mở rộng",
++ "Export": "Xuất",
++ "Failed": "Không đạt",
++ "Field": "Ô",
++ "File": "File",
++ "Files": "File",
++ "Fill": "Màu nền",
++ "Fix": "Sửa lỗi",
++ "Flatten": "Làm phẳng",
++ "Flatten…": "Làm phẳng…",
++ "Footer": "Chân trang",
++ "Format": "Định dạng",
++ "Formatting": "Định dạng",
++ "Go": "Đi",
++ "Header": "Đầu trang",
++ "Highlight": "Tô sáng",
++ "Highlighter": "Bút tô sáng",
++ "Home": "Trang chủ",
++ "Horizontal": "Ngang",
++ "Image": "Ảnh",
++ "Images": "Ảnh",
++ "Image…": "Ảnh…",
++ "Include": "Gồm",
++ "Info": "Thông tin",
++ "Insert": "Chèn",
++ "Italic": "Nghiêng",
++ "Keyboard": "Bàn phím",
++ "Keywords": "Từ khóa",
++ "Label": "Nhãn",
++ "Language": "Ngôn ngữ",
++ "Layers": "Lớp",
++ "Layout": "Bố cục",
++ "Left": "Trái",
++ "Level": "Mức",
++ "Line": "Đường thẳng",
++ "Link": "Liên kết",
++ "Link…": "Liên kết…",
++ "Location": "Địa điểm",
++ "Lock": "Khóa",
++ "Magnification": "Mức phóng",
++ "Margins…": "Lề…",
++ "Matches": "Kết quả",
++ "Measure": "Đo",
++ "Modified": "Ngày sửa",
++ "Name": "Tên",
++ "Navigation": "Điều hướng",
++ "New": "Mới",
++ "None": "Không",
++ "Note": "Giấy nhớ",
++ "Off": "Tắt",
++ "Old": "Cũ",
++ "Opacity": "Độ đậm",
++ "Open": "Mở",
++ "Open…": "Mở…",
++ "Organization": "Tổ chức",
++ "Outline": "Mục lục",
++ "Oval": "Hình bầu dục",
++ "Page": "Trang",
++ "Pages": "Trang",
++ "Panels": "Bảng bên",
++ "Passed": "Đạt",
++ "Password": "Mật khẩu",
++ "Pause": "Tạm dừng",
++ "Pencil": "Bút chì",
++ "Perimeter": "Chu vi",
++ "Picture": "Ảnh",
++ "Pictures": "Ảnh",
++ "Pictures…": "Ảnh…",
++ "Position": "Vị trí",
++ "Prefix": "Tiền tố",
++ "Presentation": "Trình chiếu",
++ "Print": "In",
++ "Printing": "In",
++ "Print…": "In…",
++ "Properties": "Thuộc tính",
++ "Protect": "Bảo vệ",
++ "Protected": "Đã bảo vệ",
++ "Read": "Đọc",
++ "Reason": "Lý do",
++ "Rectangle": "Hình chữ nhật",
++ "Redact": "Che thông tin",
++ "Redaction": "Che thông tin",
++ "Redo": "Làm lại",
++ "Remove": "Gỡ bỏ",
++ "Rename": "Đổi tên",
++ "Rename…": "Đổi tên…",
++ "Replies": "Trả lời",
++ "Reply": "Trả lời",
++ "Required": "Bắt buộc",
++ "Resolution": "Độ nét",
++ "Resume": "Tiếp tục",
++ "Review": "Duyệt",
++ "Right": "Phải",
++ "Rotation": "Xoay",
++ "Run": "Chạy",
++ "Save": "Lưu",
++ "Saving…": "Đang lưu…",
++ "Search": "Tìm",
++ "Searching…": "Đang tìm…",
++ "Select": "Chọn",
++ "Settings": "Cài đặt",
++ "Shape": "Hình",
++ "Shapes": "Hình",
++ "Show:": "Hiện:",
++ "Sign": "Ký",
++ "Signature": "Chữ ký",
++ "Signatures": "Chữ ký",
++ "Signature…": "Chữ ký…",
++ "Signed": "Đã ký",
++ "Signing…": "Đang ký…",
++ "Size": "Cỡ",
++ "Splitting…": "Đang tách…",
++ "Spreadsheet": "Bảng tính",
++ "Square": "Hình vuông",
++ "Squiggly": "Gạch lượn sóng",
++ "Stamp": "Con dấu",
++ "Stamp…": "Con dấu…",
++ "Starting…": "Đang bắt đầu…",
++ "Status": "Trạng thái",
++ "Stop": "Dừng",
++ "Strikethrough": "Gạch ngang",
++ "Stroke": "Nét",
++ "Subject": "Chủ đề",
++ "Suffix": "Hậu tố",
++ "Text": "Chữ",
++ "Time": "Thời gian",
++ "Title": "Tiêu đề",
++ "Tools": "Công cụ",
++ "Two-page": "Hai trang",
++ "Type": "Kiểu",
++ "Unchanged": "Không đổi",
++ "Underline": "Gạch chân",
++ "Undo": "Hoàn tác",
++ "Unknown": "Không rõ",
++ "Unlock": "Mở khóa",
++ "Untitled": "Chưa đặt tên",
++ "Update": "Cập nhật",
++ "Upload": "Tải lên",
++ "View": "Xem",
++ "Watermark": "Watermark",
++ "Watermark…": "Watermark…",
++ "Width": "Chiều rộng",
++ "Zoom": "Thu phóng",
++ "Light": "Sáng",
++ "Dark": "Tối",
++ "System": "Theo máy",
++ "About PDF Editor": "Giới thiệu",
++ "Accessibility check": "Kiểm tra trợ năng",
++ "Actual size": "Cỡ thật",
++ "Add Bates numbers": "Đánh số hồ sơ (Bates)",
++ "Add PDFs or pictures to combine them.": "Thêm PDF hoặc ảnh để ghép.",
++ "Add PDFs…": "Thêm PDF…",
++ "Add a field": "Thêm ô",
++ "Add at least one PDF.": "Hãy thêm ít nhất một PDF.",
++ "Add bookmark": "Thêm dấu trang",
++ "Add bookmark for this page…": "Thêm dấu trang cho trang này…",
++ "Add bookmarks": "Thêm dấu trang",
++ "Add bookmarks from headings": "Tạo dấu trang từ tiêu đề",
++ "Add comments": "Thêm ghi chú",
++ "Add content": "Thêm nội dung",
++ "Add files…": "Thêm file…",
++ "Add header and footer": "Thêm đầu trang, chân trang",
++ "Add image": "Thêm ảnh",
++ "Add link": "Thêm liên kết",
++ "Add page numbers": "Đánh số trang",
++ "Add signature": "Thêm chữ ký",
++ "Add signature…": "Thêm chữ ký…",
++ "Add stamp": "Thêm con dấu",
++ "Add stamp…": "Thêm con dấu…",
++ "Add text": "Thêm chữ",
++ "Add text comment": "Thêm ghi chú chữ",
++ "Add to this PDF": "Thêm vào PDF này",
++ "Add watermark": "Đóng watermark",
++ "All pages": "Tất cả trang",
++ "All tools": "Tất cả công cụ",
++ "View more": "Xem thêm",
++ "View less": "Thu gọn",
++ "Annotation color": "Màu ghi chú",
++ "Annotation tools": "Công cụ ghi chú",
++ "Appearance and account…": "Giao diện…",
++ "Apply redactions": "Áp dụng che thông tin",
++ "Apply redactions…": "Áp dụng che thông tin…",
++ "Apply the same steps to several PDFs at once.": "Làm cùng các bước cho nhiều PDF một lúc.",
++ "At least one signature could not be checked.": "Có chữ ký chưa kiểm tra được.",
++ "At least one signature is invalid.": "Có chữ ký không hợp lệ.",
++ "At the beginning": "Ở đầu",
++ "At the end": "Ở cuối",
++ "Attach a file…": "Đính kèm file…",
++ "Attach files of up to 20 MB.": "Đính kèm file tối đa 20 MB.",
++ "Attached files": "File đính kèm",
++ "Back to your PDFs": "Về danh sách PDF",
++ "Batch process": "Xử lý hàng loạt",
++ "Bates numbering": "Số hồ sơ (Bates)",
++ "Bates numbering…": "Số hồ sơ (Bates)…",
++ "Bates numbers": "Số hồ sơ (Bates)",
++ "Blank PDF": "PDF trắng",
++ "Blank page": "Trang trắng",
++ "Blank page inserted.": "Đã chèn trang trắng.",
++ "Bookmark added. Find it in the Outline tab.": "Đã thêm dấu trang. Xem ở thẻ Mục lục.",
++ "Bookmark name": "Tên dấu trang",
++ "Bookmark removed.": "Đã gỡ dấu trang.",
++ "Bookmark renamed.": "Đã đổi tên dấu trang.",
++ "Bookmarks added from the headings.": "Đã tạo dấu trang từ tiêu đề.",
++ "Border color": "Màu viền",
++ "Bottom center": "Dưới giữa",
++ "Bottom left": "Dưới trái",
++ "Bottom right": "Dưới phải",
++ "Browse files": "Chọn file",
++ "Certificate valid": "Chứng thư hợp lệ",
++ "Certify (invisible signature)": "Chứng nhận (chữ ký ẩn)",
++ "Certify document": "Chứng nhận tài liệu",
++ "Change password": "Đổi mật khẩu",
++ "Change password…": "Đổi mật khẩu…",
++ "Change protection…": "Đổi bảo vệ…",
++ "Change text and images, or add new content to the pages.": "Sửa chữ, ảnh hoặc thêm nội dung mới vào trang.",
++ "Character limit": "Giới hạn ký tự",
++ "Check PDF/A compliance": "Kiểm tra chuẩn PDF/A",
++ "Check box": "Ô đánh dấu",
++ "Check compliance": "Kiểm tra chuẩn",
++ "Check compliance…": "Kiểm tra chuẩn…",
++ "Check mark": "Dấu tích",
++ "Check mark or cross": "Dấu tích hoặc dấu X",
++ "Check the cleaned PDF": "Xem lại PDF đã làm sạch",
++ "Check the processed PDFs": "Xem lại các PDF đã xử lý",
++ "Check the redacted PDF": "Xem lại PDF đã che",
++ "Checked by default": "Đánh dấu sẵn",
++ "Choose a PDF or pictures, or drop them anywhere": "Chọn PDF hoặc ảnh, hoặc kéo thả vào đây",
++ "Choose a PDF smaller than 100 MB.": "Hãy chọn PDF nhỏ hơn 100 MB.",
++ "Choose a PDF, or PNG and JPEG pictures.": "Hãy chọn PDF, hoặc ảnh PNG, JPEG.",
++ "Choose a PNG or JPEG image of your signature.": "Chọn ảnh chữ ký dạng PNG hoặc JPEG.",
++ "Choose a PNG or JPEG image.": "Hãy chọn ảnh PNG hoặc JPEG.",
++ "Choose a digital ID": "Chọn chứng thư số",
++ "Choose a digital ID file.": "Hãy chọn file chứng thư số.",
++ "Choose an image smaller than 20 MB.": "Hãy chọn ảnh nhỏ hơn 20 MB.",
++ "Choose an option": "Chọn một mục",
++ "Choose at least one field to create.": "Hãy chọn ít nhất một ô để tạo.",
++ "Choose at least one kind of information to remove.": "Hãy chọn ít nhất một loại thông tin cần gỡ.",
++ "Choose at least one match to mark.": "Hãy chọn ít nhất một kết quả để đánh dấu.",
++ "Choose at least one step.": "Hãy chọn ít nhất một bước.",
++ "Choose at least two files to combine.": "Hãy chọn ít nhất hai file để ghép.",
++ "Choose file…": "Chọn file…",
++ "Choose the other version of the PDF.": "Chọn bản PDF còn lại.",
++ "Choose what to flatten.": "Chọn phần cần làm phẳng.",
++ "Choose what to remove from the PDF.": "Chọn phần cần gỡ khỏi PDF.",
++ "Click existing text to edit it": "Bấm vào chữ có sẵn để sửa",
++ "Click to select, drag to move, or double-click text to edit.": "Bấm để chọn, kéo để di chuyển, bấm đúp vào chữ để sửa.",
++ "Close compare": "Đóng so sánh",
++ "Close dialog": "Đóng hộp thoại",
++ "Close note": "Đóng giấy nhớ",
++ "Close pages panel": "Đóng bảng trang",
++ "Close search": "Đóng tìm kiếm",
++ "Combine PDFs and pictures into one new PDF.": "Ghép PDF và ảnh thành một PDF mới.",
++ "Combine files": "Ghép file",
++ "Comment and fill in forms": "Ghi chú và điền biểu mẫu",
++ "Comment shape": "Hình ghi chú",
++ "Comment summary": "Tóm tắt ghi chú",
++ "Comments and links": "Ghi chú và liên kết",
++ "Comments and markups": "Ghi chú và đánh dấu",
++ "Comments panel": "Bảng ghi chú",
++ "Compare files": "So sánh file",
++ "Compress a PDF": "Nén PDF",
++ "Confirm password": "Nhập lại mật khẩu",
++ "Contact information (optional)": "Thông tin liên hệ (không bắt buộc)",
++ "Copy link address": "Sao chép địa chỉ liên kết",
++ "Copy text and images": "Sao chép chữ và ảnh",
++ "Copying content": "Sao chép nội dung",
++ "Copying is not allowed by this PDF’s permissions.": "PDF này không cho sao chép.",
++ "Create & Edit": "Tạo và sửa",
++ "Create a PDF": "Tạo PDF",
++ "Create a new digital ID": "Tạo chứng thư số mới",
++ "Create fields": "Tạo ô",
++ "Create from a scan": "Tạo từ bản scan",
++ "Created with": "Tạo bằng",
++ "Crop all pages": "Cắt mọi trang",
++ "Crop area": "Vùng cắt",
++ "Crop pages": "Cắt trang",
++ "Crop pages…": "Cắt trang…",
++ "Crop this page": "Cắt trang này",
++ "Dark page colors": "Trang nền tối",
++ "Date field": "Ô ngày",
++ "Default value": "Giá trị sẵn",
++ "Delete PDF": "Xóa PDF",
++ "Delete PDF?": "Xóa PDF?",
++ "Delete field": "Xóa ô",
++ "Delete note": "Xóa giấy nhớ",
++ "Delete page": "Xóa trang",
++ "Delete pages": "Xóa trang",
++ "Delete text": "Xóa chữ",
++ "Delete the page": "Xóa trang",
++ "Delete this page?": "Xóa trang này?",
++ "Detect form fields…": "Tìm ô biểu mẫu…",
++ "Digital ID": "Chứng thư số",
++ "Digital ID file": "File chứng thư số",
++ "Digitally sign": "Ký số",
++ "Document details": "Thông tin tài liệu",
++ "Document details…": "Thông tin tài liệu…",
++ "Document language": "Ngôn ngữ tài liệu",
++ "Document outline": "Mục lục tài liệu",
++ "Document permissions": "Quyền của tài liệu",
++ "Document properties": "Thuộc tính tài liệu",
++ "Document title": "Tiêu đề tài liệu",
++ "Double-click text; drag images and shapes": "Bấm đúp vào chữ; kéo ảnh và hình",
++ "Download ZIP": "Tải file ZIP",
++ "Download page as image": "Tải trang thành ảnh",
++ "Download pages": "Tải các trang",
++ "Download pages as images": "Tải các trang thành ảnh",
++ "Download pages as images…": "Tải các trang thành ảnh…",
++ "Downloading pages as images": "Đang tạo ảnh các trang",
++ "Drag a box for the text comment, or click to place one.": "Kéo một khung cho ghi chú, hoặc bấm để đặt.",
++ "Drag over an area to highlight it.": "Kéo qua vùng cần tô sáng.",
++ "Drag over an area to mark it for redaction.": "Kéo qua vùng cần che.",
++ "Drag to draw a line. Hold Shift to snap to 45 degrees.": "Kéo để vẽ đường. Giữ Shift để thẳng góc 45 độ.",
++ "Drag to draw a rectangle. Hold Shift for a square.": "Kéo để vẽ chữ nhật. Giữ Shift để vẽ hình vuông.",
++ "Drag to draw a shape. Hold Shift to keep it regular.": "Kéo để vẽ hình. Giữ Shift để hình cân đối.",
++ "Drag to draw an ellipse. Hold Shift for a circle.": "Kéo để vẽ elip. Giữ Shift để vẽ hình tròn.",
++ "Drag to measure a distance.": "Kéo để đo khoảng cách.",
++ "Drag to move. Arrow keys move 1 pt; Shift moves 10 pt.": "Kéo để di chuyển. Phím mũi tên dời 1 pt; thêm Shift dời 10 pt.",
++ "Draw on the page with a mouse, pen, or touch.": "Vẽ lên trang bằng chuột, bút hoặc ngón tay.",
++ "Draw your signature first.": "Hãy vẽ chữ ký trước.",
++ "Draw your signature here": "Vẽ chữ ký vào đây",
++ "Duplicate page": "Nhân đôi trang",
++ "Duplicate pages": "Nhân đôi trang",
++ "Edit a PDF": "Sửa PDF",
++ "Edit a signed PDF?": "Sửa PDF đã ký?",
++ "Edit anyway": "Vẫn sửa",
++ "Edit content": "Sửa nội dung",
++ "Edit content and pages": "Sửa nội dung và trang",
++ "Edit link": "Sửa liên kết",
++ "Edit link…": "Sửa liên kết…",
++ "Edit note": "Sửa giấy nhớ",
++ "Edit text": "Sửa chữ",
++ "Edit text and images": "Sửa chữ và ảnh",
++ "Editing content": "Sửa nội dung",
++ "Email (optional)": "Email (không bắt buộc)",
++ "Enter a name.": "Hãy nhập tên.",
++ "Enter a permissions password.": "Hãy nhập mật khẩu quyền.",
++ "Enter text or choose a pattern to find.": "Nhập chữ hoặc chọn mẫu cần tìm.",
++ "Enter the name to sign with.": "Nhập tên để ký.",
++ "Enter the password for the protected files.": "Nhập mật khẩu cho các file được bảo vệ.",
++ "Enter the password to open the PDF.": "Nhập mật khẩu để mở PDF.",
++ "Enter the permissions password.": "Nhập mật khẩu quyền.",
++ "Enter the stamp text.": "Nhập chữ trên con dấu.",
++ "Enter the watermark text.": "Nhập chữ watermark.",
++ "Export a PDF": "Xuất PDF",
++ "Export comments (XFDF)": "Xuất ghi chú (XFDF)",
++ "Export report": "Xuất báo cáo",
++ "Export to": "Xuất sang",
++ "Extract page": "Trích trang",
++ "Extract pages": "Trích trang",
++ "Extract pages…": "Trích trang…",
++ "Extract this page": "Trích trang này",
++ "Fields found": "Ô tìm được",
++ "File attachments": "File đính kèm",
++ "File name": "Tên file",
++ "File size": "Dung lượng",
++ "File size level": "Mức nén",
++ "Files to combine": "File cần ghép",
++ "Files to process": "File cần xử lý",
++ "Fill & Sign": "Điền và ký",
++ "Fill color": "Màu nền",
++ "Fill forms": "Điền biểu mẫu",
++ "Fill forms…": "Điền biểu mẫu…",
++ "Fill in": "Điền",
++ "Fill in form fields…": "Điền biểu mẫu…",
++ "Fill in forms and add your signature.": "Điền biểu mẫu và ký tên.",
++ "Filling forms": "Điền biểu mẫu",
++ "Find fields": "Tìm ô",
++ "Find in PDF": "Tìm trong PDF",
++ "Find next / previous": "Tìm tiếp / tìm lùi",
++ "Find text": "Tìm chữ",
++ "Find text and redact": "Tìm chữ và che",
++ "Find text and redact…": "Tìm chữ và che…",
++ "Find text or tools": "Tìm chữ hoặc công cụ",
++ "Find the differences between two versions of a PDF.": "Tìm chỗ khác nhau giữa hai bản PDF.",
++ "First / last page": "Trang đầu / cuối",
++ "Fit page": "Vừa trang",
++ "Fit width": "Vừa chiều rộng",
++ "Folders cannot be opened. Open a PDF from the folder.": "Không mở được thư mục. Hãy mở file PDF bên trong.",
++ "Font size": "Cỡ chữ",
++ "Font size (0 fits the box)": "Cỡ chữ (0 là vừa khung)",
++ "Font size in points": "Cỡ chữ (pt)",
++ "Form fields": "Ô biểu mẫu",
++ "Form filling and signing": "Điền biểu mẫu và ký",
++ "Form filling, commenting, and signing": "Điền biểu mẫu, ghi chú và ký",
++ "Form saved.": "Đã lưu biểu mẫu.",
++ "Forms & Signatures": "Biểu mẫu và chữ ký",
++ "From PDF file…": "Từ file PDF…",
++ "From Puter…": "Từ appvp…",
++ "From a PDF…": "Từ một PDF…",
++ "From pictures or a PDF on this device…": "Từ ảnh hoặc PDF trên máy…",
++ "Full screen": "Toàn màn hình",
++ "Full screen mode": "Toàn màn hình",
++ "Go to linked page": "Tới trang được liên kết",
++ "Go to page": "Tới trang",
++ "Go to page…": "Tới trang…",
++ "Header and footer": "Đầu trang, chân trang",
++ "Header and footer…": "Đầu trang, chân trang…",
++ "Height (pt)": "Chiều cao (pt)",
++ "Hidden layers": "Lớp ẩn",
++ "Hidden text (including OCR text layers)": "Chữ ẩn (kể cả lớp chữ OCR)",
++ "Highlight mode": "Chế độ tô sáng",
++ "Highlight selection": "Tô sáng phần chọn",
++ "Highlight text": "Tô sáng chữ",
++ "How to split": "Cách tách",
++ "Image (PNG or JPEG)…": "Ảnh (PNG hoặc JPEG)…",
++ "Image added. Drag to move or resize it.": "Đã thêm ảnh. Kéo để di chuyển hoặc đổi cỡ.",
++ "Import comments…": "Nhập ghi chú…",
++ "In this file…": "Trong file này…",
++ "Initial view": "Kiểu xem khi mở",
++ "Insert blank page after": "Chèn trang trắng phía sau",
++ "Insert pages": "Chèn trang",
++ "Insert pages from PDF…": "Chèn trang từ PDF…",
++ "Insert pictures as pages…": "Chèn ảnh thành trang…",
++ "JPEG (smaller files)": "JPEG (file nhỏ hơn)",
++ "Keep at least one page in the PDF.": "Phải giữ lại ít nhất một trang.",
++ "Keep editing": "Sửa tiếp",
++ "Keep proportions": "Giữ tỉ lệ",
++ "Keyboard shortcuts": "Phím tắt",
++ "Keyboard shortcuts…": "Phím tắt…",
++ "Last modified": "Sửa gần nhất",
++ "Layers panel": "Bảng lớp",
++ "Leave notes, highlight text, and mark up pages.": "Ghi chú, tô sáng và đánh dấu lên trang.",
++ "Leave this PDF?": "Rời khỏi PDF này?",
++ "Leave without saving": "Rời đi, không lưu",
++ "Line width": "Độ dày nét",
++ "Link added.": "Đã thêm liên kết.",
++ "Link address copied.": "Đã sao chép địa chỉ.",
++ "Link options": "Tùy chọn liên kết",
++ "Link removed.": "Đã gỡ liên kết.",
++ "Link target": "Nơi liên kết tới",
++ "Link to another page": "Liên kết tới trang khác",
++ "Link updated.": "Đã cập nhật liên kết.",
++ "List box": "Ô danh sách",
++ "Loading preview…": "Đang tải bản xem trước…",
++ "Loading your PDFs…": "Đang tải danh sách PDF…",
++ "Local file": "File trên máy",
++ "Location (optional)": "Địa điểm (không bắt buộc)",
++ "Looking for comments…": "Đang tìm ghi chú…",
++ "Looking for pages without text…": "Đang tìm trang chưa có chữ…",
++ "Low resolution only": "Chỉ độ nét thấp",
++ "Make the file smaller by shrinking its pictures.": "Giảm dung lượng bằng cách thu nhỏ ảnh.",
++ "Mark for redaction": "Đánh dấu để che",
++ "Mark pages": "Đánh dấu trang",
++ "Mark selected": "Đánh dấu phần chọn",
++ "Mark selection for redaction": "Đánh dấu phần chọn để che",
++ "Markup type": "Kiểu đánh dấu",
++ "Matching tools": "Công cụ phù hợp",
++ "Measure distances, perimeters, and areas at a drawing scale.": "Đo khoảng cách, chu vi, diện tích theo tỉ lệ bản vẽ.",
++ "Measuring unit": "Đơn vị đo",
++ "Microsoft Word (.docx)…": "Microsoft Word (.docx)…",
++ "Microsoft Word document": "Tài liệu Word",
++ "Move page earlier": "Chuyển trang lên trước",
++ "Move page later": "Chuyển trang ra sau",
++ "Move pages earlier": "Chuyển trang lên trước",
++ "Move pages later": "Chuyển trang ra sau",
++ "Move text": "Di chuyển chữ",
++ "Name this PDF": "Đặt tên PDF",
++ "New blank PDF": "PDF trắng mới",
++ "New note": "Giấy nhớ mới",
++ "New redaction marks use these settings.": "Các vùng che mới sẽ dùng cài đặt này.",
++ "Next change": "Thay đổi sau",
++ "Next match": "Kết quả sau",
++ "Next page": "Trang sau",
++ "No border": "Không viền",
++ "No changes": "Không có thay đổi",
++ "No comments were imported.": "Không nhập được ghi chú nào.",
++ "No differences found. The text of both files is the same.": "Hai file có chữ giống hệt nhau.",
++ "No file chosen": "Chưa chọn file",
++ "No fill": "Không nền",
++ "No limit": "Không giới hạn",
++ "No marks yet": "Chưa có vùng nào",
++ "No matches": "Không có kết quả",
++ "No matches found.": "Không tìm thấy.",
++ "No matching PDFs": "Không có PDF phù hợp",
++ "No text was found on these pages.": "Không thấy chữ nào trên các trang này.",
++ "Not allowed": "Không cho phép",
++ "Note color": "Màu giấy nhớ",
++ "Note text": "Nội dung giấy nhớ",
++ "Number of digits": "Số chữ số",
++ "Open PDF": "Mở PDF",
++ "Open a PDF": "Mở PDF",
++ "Open a PDF and save it to Puter to find it here.": "Mở một PDF rồi lưu vào appvp, file sẽ hiện ở đây.",
++ "Open from Puter": "Mở file đã lưu",
++ "Open from Puter…": "Mở file đã lưu…",
++ "Open from this device…": "Mở file trên máy…",
++ "Open in a new tab": "Mở ở thẻ mới",
++ "Open link": "Mở liên kết",
++ "Open to page": "Mở ở trang",
++ "Open-source licenses": "Giấy phép mã nguồn mở",
++ "Opening PDF…": "Đang mở PDF…",
++ "Option 1": "Lựa chọn 1",
++ "Option 2": "Lựa chọn 2",
++ "Option 3": "Lựa chọn 3",
++ "Options, one per line": "Các lựa chọn, mỗi dòng một mục",
++ "Or find patterns": "Hoặc tìm theo mẫu",
++ "Organization (optional)": "Tổ chức (không bắt buộc)",
++ "Organize pages": "Sắp xếp trang",
++ "Outline panel": "Bảng mục lục",
++ "Overlay text": "Chữ đè lên",
++ "PDF Editor": "Đọc và sửa PDF",
++ "PDF copy": "Bản sao PDF",
++ "PDF downloaded.": "Đã tải PDF xuống.",
++ "PDF saved to Puter.": "Đã lưu PDF.",
++ "PDF standards": "Chuẩn PDF",
++ "PDF tools": "Công cụ PDF",
++ "PNG (sharp, larger files)": "PNG (nét, file lớn hơn)",
++ "Page cropped.": "Đã cắt trang.",
++ "Page design": "Trình bày trang",
++ "Page display": "Kiểu hiển thị trang",
++ "Page duplicated.": "Đã nhân đôi trang.",
++ "Page in this PDF": "Trang trong PDF này",
++ "Page layout": "Bố cục trang",
++ "Page moved.": "Đã chuyển trang.",
++ "Page number": "Số trang",
++ "Page number format": "Dạng số trang",
++ "Page numbers…": "Số trang…",
++ "Page range": "Khoảng trang",
++ "Page text": "Chữ trên trang",
++ "Page to link to": "Trang cần liên kết tới",
++ "Pages and bookmarks": "Trang và dấu trang",
++ "Pages panel": "Bảng trang",
++ "Pages per part": "Số trang mỗi phần",
++ "Pages to include": "Trang cần lấy",
++ "Pages to insert": "Trang cần chèn",
++ "Pages where new parts begin": "Trang bắt đầu phần mới",
++ "Password (characters hidden)": "Mật khẩu (ẩn ký tự)",
++ "Password required": "Cần mật khẩu",
++ "Password to open": "Mật khẩu mở file",
++ "Password-protected PDF downloaded.": "Đã tải PDF có mật khẩu.",
++ "Permissions password": "Mật khẩu quyền",
++ "Permissions password required": "Cần mật khẩu quyền",
++ "Picture added as a page.": "Đã thêm ảnh thành trang.",
++ "Picture quality": "Chất lượng ảnh",
++ "Pictures to PDF": "Ảnh thành PDF",
++ "Pictures to PDF…": "Ảnh thành PDF…",
++ "Place signature": "Đặt chữ ký",
++ "Place stamp": "Đặt con dấu",
++ "Place them": "Đặt vào trang",
++ "Plain text": "Văn bản thuần",
++ "Plain text (.txt)…": "Văn bản thuần (.txt)…",
++ "Please wait for the current edit to finish.": "Hãy đợi thao tác hiện tại xong.",
++ "Prepare a form": "Tạo biểu mẫu",
++ "Prepare for accessibility": "Chuẩn bị trợ năng",
++ "Preparing pages…": "Đang chuẩn bị trang…",
++ "Preparing your PDF…": "Đang chuẩn bị PDF…",
++ "Presentation (.pptx)…": "Trình chiếu (.pptx)…",
++ "Preset stamps": "Con dấu có sẵn",
++ "Previous / next page": "Trang trước / sau",
++ "Previous change": "Thay đổi trước",
++ "Previous match": "Kết quả trước",
++ "Previous page": "Trang trước",
++ "Print file": "In file",
++ "Printing is not allowed by this PDF’s permissions.": "PDF này không cho in.",
++ "Processing files": "Đang xử lý file",
++ "Produced by": "Tạo ra bởi",
++ "Protect & Standardize": "Bảo vệ và chuẩn hóa",
++ "Protect a PDF": "Bảo vệ PDF",
++ "Protect with password": "Đặt mật khẩu",
++ "Protect with password…": "Đặt mật khẩu…",
++ "Protected. Change or remove the password and restrictions.": "Đã bảo vệ. Có thể đổi hoặc gỡ mật khẩu và hạn chế.",
++ "Put every page on one worksheet": "Đưa mọi trang vào một trang tính",
++ "Put it back": "Khôi phục",
++ "Radio button": "Nút chọn",
++ "Read mode": "Chế độ đọc",
++ "Read mode. Press Escape to show the tools again.": "Chế độ đọc. Bấm Esc để hiện lại công cụ.",
++ "Read note": "Đọc giấy nhớ",
++ "Read only": "Chỉ đọc",
++ "Read out loud": "Đọc thành tiếng",
++ "Read this page": "Đọc trang này",
++ "Read to end of document": "Đọc tới hết",
++ "Reading aloud is not available here.": "Trình duyệt này không đọc thành tiếng được.",
++ "Reading both versions…": "Đang đọc hai bản…",
++ "Reading the pages…": "Đang đọc các trang…",
++ "Reason (optional)": "Lý do (không bắt buộc)",
++ "Recognition progress": "Tiến độ nhận dạng",
++ "Recognize text": "Nhận dạng chữ",
++ "Recognizing text": "Đang nhận dạng chữ",
++ "Rectangle, oval, line, arrow, or cloud": "Chữ nhật, bầu dục, đường, mũi tên, đám mây",
++ "Redact a PDF": "Che thông tin",
++ "Redact pages": "Che cả trang",
++ "Redact pages…": "Che cả trang…",
++ "Redact text and images": "Che chữ và ảnh",
++ "Redaction mark removed.": "Đã bỏ vùng che.",
++ "Redaction properties": "Thuộc tính vùng che",
++ "Redaction properties…": "Thuộc tính vùng che…",
++ "Reduce file size": "Giảm dung lượng",
++ "Reduce file size…": "Giảm dung lượng…",
++ "Reduce size": "Giảm dung lượng",
++ "Reducing file size…": "Đang giảm dung lượng…",
++ "Remember drawn and typed signatures on this device": "Nhớ chữ ký đã vẽ và đã gõ trên máy này",
++ "Remove attachment?": "Gỡ file đính kèm?",
++ "Remove bookmark": "Gỡ dấu trang",
++ "Remove crop": "Bỏ cắt",
++ "Remove headers and footers": "Gỡ đầu trang, chân trang",
++ "Remove hidden information": "Gỡ thông tin ẩn",
++ "Remove hidden information…": "Gỡ thông tin ẩn…",
++ "Remove link": "Gỡ liên kết",
++ "Remove password": "Gỡ mật khẩu",
++ "Remove recognized text": "Gỡ lớp chữ đã nhận dạng",
++ "Remove the password first: PDF/A files cannot be encrypted.": "Hãy gỡ mật khẩu trước: file PDF/A không được mã hóa.",
++ "Remove watermarks": "Gỡ watermark",
++ "Rename PDF": "Đổi tên PDF",
++ "Rename bookmark": "Đổi tên dấu trang",
++ "Rename bookmark…": "Đổi tên dấu trang…",
++ "Renaming…": "Đang đổi tên…",
++ "Replace image": "Thay ảnh",
++ "Replace it": "Thay thế",
++ "Reply added.": "Đã thêm trả lời.",
++ "Reply deleted.": "Đã xóa trả lời.",
++ "Reply text": "Nội dung trả lời",
++ "Resize width": "Đổi chiều rộng",
++ "Restrict printing, copying, or editing": "Hạn chế in, sao chép hoặc sửa",
++ "Review status": "Trạng thái duyệt",
++ "Rich text (.rtf)…": "Văn bản định dạng (.rtf)…",
++ "Rotate all pages": "Xoay mọi trang",
++ "Rotate all pages clockwise": "Xoay mọi trang sang phải",
++ "Rotate all pages counterclockwise": "Xoay mọi trang sang trái",
++ "Rotate clockwise": "Xoay phải",
++ "Rotate counterclockwise": "Xoay trái",
++ "Rotate the page clockwise": "Xoay trang sang phải",
++ "Save a copy to Puter": "Lưu bản sao",
++ "Save and leave": "Lưu rồi rời đi",
++ "Save as PDF/A": "Lưu dạng PDF/A",
++ "Save as PDF/A…": "Lưu dạng PDF/A…",
++ "Save as a new file": "Lưu thành file mới",
++ "Save before leaving?": "Lưu trước khi rời đi?",
++ "Save cancelled.": "Đã hủy lưu.",
++ "Save details": "Lưu thông tin",
++ "Save form": "Lưu biểu mẫu",
++ "Save link": "Lưu liên kết",
++ "Save the PDF, or its pages, in another format.": "Lưu PDF hoặc các trang sang định dạng khác.",
++ "Save to Puter": "Lưu",
++ "Save to another Puter folder": "Lưu vào thư mục khác",
++ "Save to another Puter folder…": "Lưu vào thư mục khác…",
++ "Saved signatures": "Chữ ký đã lưu",
++ "Saved to Puter": "Đã lưu",
++ "Scan & OCR": "Scan và OCR",
++ "Search PDFs": "Tìm PDF",
++ "Search unavailable": "Không tìm được",
++ "Select all text": "Chọn tất cả chữ",
++ "Select text, or choose Area and drag": "Chọn chữ, hoặc chọn Vùng rồi kéo",
++ "Select tool / Hand tool": "Công cụ chọn / bàn tay",
++ "Selection properties": "Thuộc tính phần chọn",
++ "Set language…": "Đặt ngôn ngữ…",
++ "Set title…": "Đặt tiêu đề…",
++ "Shape type": "Loại hình",
++ "Share comments": "Chia sẻ ghi chú",
++ "Show changes": "Hiện thay đổi",
++ "Show cover page": "Để riêng trang bìa",
++ "Show or hide the side panel": "Hiện hoặc ẩn bảng bên",
++ "Show or hide the tools pane": "Hiện hoặc ẩn bảng công cụ",
++ "Show password": "Hiện mật khẩu",
++ "Show passwords": "Hiện mật khẩu",
++ "Side panel": "Bảng bên",
++ "Sign with a certificate": "Ký bằng chứng thư số",
++ "Signature added. Drag to move or resize it.": "Đã thêm chữ ký. Kéo để di chuyển hoặc đổi cỡ.",
++ "Signature color": "Màu chữ ký",
++ "Signature could not be checked": "Chưa kiểm tra được chữ ký",
++ "Signature field": "Ô chữ ký",
++ "Signature is invalid": "Chữ ký không hợp lệ",
++ "Signature is valid": "Chữ ký hợp lệ",
++ "Signature is valid, but the signer’s identity is unknown": "Chữ ký hợp lệ nhưng chưa rõ người ký",
++ "Signature source": "Cách tạo chữ ký",
++ "Signature text": "Tên để ký",
++ "Signed by": "Người ký",
++ "Signed. Download or save the PDF to keep the signature.": "Đã ký. Hãy tải hoặc lưu PDF để giữ chữ ký.",
++ "Single page": "Một trang",
++ "Single page, scrolling": "Một trang, cuộn",
++ "Size (pt)": "Cỡ (pt)",
++ "Skip pages that already have text": "Bỏ qua trang đã có chữ",
++ "Something went wrong. Please try again.": "Có lỗi. Hãy thử lại.",
++ "Sort PDFs": "Sắp xếp PDF",
++ "Split PDF": "Tách PDF",
++ "Split PDF…": "Tách PDF…",
++ "Split a PDF": "Tách PDF",
++ "Spreadsheet (.xlsx)…": "Bảng tính (.xlsx)…",
++ "Stamp added. Drag to move or resize it.": "Đã thêm con dấu. Kéo để di chuyển hoặc đổi cỡ.",
++ "Start a new PDF, or turn pictures into PDF pages.": "Tạo PDF mới hoặc chuyển ảnh thành trang PDF.",
++ "Start at": "Bắt đầu từ",
++ "Start number": "Số bắt đầu",
++ "Starting text recognition…": "Đang bắt đầu nhận dạng…",
++ "Steps, in this order": "Các bước, theo thứ tự này",
++ "Sticky note": "Giấy nhớ",
++ "Strike through selection": "Gạch ngang phần chọn",
++ "Strike through text": "Gạch ngang chữ",
++ "Stroke width": "Độ dày nét",
++ "Text box": "Khung chữ",
++ "Text color": "Màu chữ",
++ "Text field": "Ô nhập chữ",
++ "Text properties": "Thuộc tính chữ",
++ "Text recognition was canceled.": "Đã hủy nhận dạng.",
++ "Text size": "Cỡ chữ",
++ "Text to add": "Chữ cần thêm",
++ "That password is not right. Try again.": "Mật khẩu chưa đúng. Hãy thử lại.",
++ "The PDF could not be saved.": "Không lưu được PDF.",
++ "The document was changed after it was signed": "Tài liệu đã bị sửa sau khi ký",
++ "The full page is shown again.": "Đã hiện lại toàn trang.",
++ "The password is applied when you download or save.": "Mật khẩu có hiệu lực khi bạn tải hoặc lưu file.",
++ "The password is removed when you download or save.": "Mật khẩu được gỡ khi bạn tải hoặc lưu file.",
++ "The passwords do not match.": "Hai mật khẩu không giống nhau.",
++ "The text of each page in reading order.": "Chữ của từng trang theo thứ tự đọc.",
++ "Then click the page where the text goes": "Rồi bấm vào chỗ đặt chữ trên trang",
++ "Then drag a box for the signature": "Rồi kéo khung cho chữ ký",
++ "There are no redaction marks to apply.": "Chưa có vùng nào để che.",
++ "This PDF could not be saved": "Không lưu được PDF này",
++ "This PDF has no certificate signatures.": "PDF này không có chữ ký số.",
++ "This PDF has no comments to export.": "PDF này không có ghi chú để xuất.",
++ "This PDF has no form fields or comments to flatten.": "PDF này không có ô biểu mẫu hay ghi chú để làm phẳng.",
++ "This PDF has no form fields.": "PDF này không có ô biểu mẫu.",
++ "This PDF has no text recognized here.": "PDF này chưa có chữ được nhận dạng ở đây.",
++ "This PDF has only one page, so there is nothing to split.": "PDF này chỉ có một trang nên không tách được.",
++ "This PDF is already as small as it gets here.": "PDF này đã gọn, không giảm thêm được.",
++ "This action could not be completed.": "Không làm được thao tác này.",
++ "This image could not be read. Choose a PNG or JPEG image.": "Không đọc được ảnh này. Hãy chọn PNG hoặc JPEG.",
++ "This page is not cropped.": "Trang này chưa bị cắt.",
++ "Tool sets": "Nhóm công cụ",
++ "Tools pane": "Bảng công cụ",
++ "Toggle pages panel": "Hiện hoặc ẩn bảng trang",
++ "Top center": "Trên giữa",
++ "Top left": "Trên trái",
++ "Top right": "Trên phải",
++ "Try a sample PDF": "Mở PDF mẫu",
++ "Try again": "Thử lại",
++ "Try another file name.": "Hãy thử tên khác.",
++ "Two-page scrolling": "Hai trang, cuộn",
++ "Two-page, scrolling": "Hai trang, cuộn",
++ "Type your name": "Gõ tên bạn",
++ "Type your name for the signature.": "Gõ tên bạn để tạo chữ ký.",
++ "Type your text": "Gõ chữ",
++ "Underline selection": "Gạch chân phần chọn",
++ "Underline text": "Gạch chân chữ",
++ "Unsaved changes": "Chưa lưu",
++ "Upside down": "Lộn ngược",
++ "Use a certificate": "Dùng chứng thư số",
++ "Use a digital ID file (.pfx or .p12)": "Dùng file chứng thư số (.pfx hoặc .p12)",
++ "Validate all": "Kiểm tra tất cả",
++ "Validate all signatures": "Kiểm tra mọi chữ ký",
++ "Watermark text": "Chữ watermark",
++ "Web address": "Địa chỉ web",
++ "Web address to link to": "Địa chỉ web cần liên kết",
++ "Web page": "Trang web",
++ "Web page (.html)…": "Trang web (.html)…",
++ "Where to insert": "Chỗ chèn",
++ "Whole document": "Cả tài liệu",
++ "Whole words only": "Đúng nguyên từ",
++ "Width (pt)": "Chiều rộng (pt)",
++ "Without the permissions password, readers can only:": "Không có mật khẩu quyền thì người đọc chỉ được:",
++ "Write a note": "Viết giấy nhớ",
++ "Write a reply": "Viết trả lời",
++ "Writing the file…": "Đang ghi file…",
++ "Your PDFs": "PDF của bạn",
++ "Your PDFs, in your own cloud": "PDF của bạn",
++ "Your Puter apps": "Ứng dụng appvp",
++ "Your changes are still here. ": "Các thay đổi vẫn còn đây. ",
++ "Your library could not be loaded.": "Không tải được danh sách PDF.",
++ "Your library starts here": "Chưa có PDF nào",
++ "Zoom controls": "Thu phóng",
++ "Zoom in": "Phóng to",
++ "Zoom in / out": "Phóng to / thu nhỏ",
++ "Zoom out": "Thu nhỏ",
++ "Text found in scanned pages becomes selectable and searchable. The pages look the same; recognition runs on this device.": "Chữ trên trang scan sẽ chọn và tìm được. Trang nhìn vẫn như cũ. Việc nhận dạng chạy ngay trên máy này.",
++ "Text becomes editable paragraphs, headings, lists, and tables, with the pictures in place.": "Chữ thành đoạn văn, tiêu đề, danh sách, bảng sửa được, ảnh giữ đúng chỗ.",
++ "Tables and aligned text become worksheet cells, one sheet per page; numbers, money, and dates stay numbers.": "Bảng và chữ thẳng cột thành ô tính, mỗi trang một sheet; số, tiền, ngày vẫn là số.",
++ "Each page becomes a slide with its text in editable boxes and its pictures in place.": "Mỗi trang thành một slide, chữ sửa được, ảnh giữ đúng chỗ.",
++ "Headings, paragraphs, lists, tables, and pictures as a web page.": "Tiêu đề, đoạn văn, danh sách, bảng và ảnh thành trang web.",
++ "Make scanned pages searchable and selectable by recognizing their text.": "Nhận dạng chữ trên trang scan để tìm và chọn được.",
++ "200 dpi (faster)": "200 dpi (nhanh)",
++ "300 dpi (recommended)": "300 dpi (nên dùng)",
++ "400 dpi (small print)": "400 dpi (chữ nhỏ)",
++ "Size, largest first": "Lớn nhất trước",
++ "Approved": "Đã duyệt",
++ "Draft": "Bản nháp",
++ "Confidential": "Mật",
++ "Final": "Bản cuối",
++ "Hand tool": "Bàn tay",
++ "Select tool": "Chọn",
++ "Hand": "Bàn tay",
++ "PDFs are processed on your device. Cloud files are saved in your Puter account.": "PDF được xử lý ngay trên máy, không gửi đi đâu.",
++ "Add alternate text…": "Thêm mô tả ảnh…",
++ "Add fillable fields: choose a field type, then drag a box on the page or click to place one. Double-click a field for its properties.": "Thêm ô để điền: chọn loại ô, rồi kéo khung trên trang hoặc bấm để đặt. Bấm đúp vào ô để chỉnh.",
++ "Allow choosing several": "Cho chọn nhiều mục",
++ "Allow typing a custom value": "Cho gõ giá trị khác",
++ "Also remove hidden information (metadata, scripts, attachments, links to websites and files, hidden text including recognized OCR text, and hidden layers)": "Gỡ luôn thông tin ẩn (thông tin tài liệu, mã lệnh, file đính kèm, liên kết, chữ ẩn kể cả lớp OCR, lớp ẩn)",
++ "Alternate text": "Mô tả ảnh",
++ "Apply the same steps to several PDFs. The results download together.": "Làm cùng các bước cho nhiều PDF. Kết quả tải về cùng lúc.",
++ "At least one signature has problems: the document changed after it was signed.": "Có chữ ký gặp vấn đề: tài liệu đã bị sửa sau khi ký.",
++ "Autotag document": "Tự gắn thẻ cấu trúc",
++ "Bates prefix": "Tiền tố số hồ sơ",
++ "Certified. Download or save the PDF to keep the certification.": "Đã chứng nhận. Hãy tải hoặc lưu PDF để giữ chứng nhận.",
++ "Changes after signing": "Thay đổi sau khi ký",
++ "Changes allowed after certifying": "Thay đổi được phép sau khi chứng nhận",
++ "Check a PDF against PDF/A for long-term archiving, or convert it.": "Kiểm tra hoặc chuyển sang chuẩn lưu trữ lâu dài PDF/A.",
++ "Check the PDF for accessibility problems and fix them: tags, title, language, alternate text, and more.": "Tìm và sửa lỗi trợ năng: thẻ cấu trúc, tiêu đề, ngôn ngữ, mô tả ảnh.",
++ "Choose a field type to add a field. Drag fields to move them; double-click one for its properties.": "Chọn loại ô để thêm. Kéo ô để di chuyển, bấm đúp để chỉnh.",
++ "Choose or type an option": "Chọn hoặc gõ",
++ "Click existing text to edit, or click an empty area to add text.": "Bấm vào chữ có sẵn để sửa, hoặc bấm chỗ trống để thêm chữ.",
++ "Click to place a check mark, or drag to size it. Hold Shift for a square box.": "Bấm để đặt dấu tích, hoặc kéo để chọn cỡ.",
++ "Click to place a cross, or drag to size it. Hold Shift for a square box.": "Bấm để đặt dấu X, hoặc kéo để chọn cỡ.",
++ "Click where the note should go, or click a note to read or edit it.": "Bấm chỗ cần đặt giấy nhớ, hoặc bấm vào giấy nhớ để đọc, sửa.",
++ "Complete the PDF’s existing form fields. Changes apply when you save the form.": "Điền các ô có sẵn. Nội dung được ghi khi bạn lưu biểu mẫu.",
++ "Copying is unavailable here. Select the address and copy it.": "Không tự sao chép được. Hãy bôi đen địa chỉ rồi sao chép.",
++ "Deleted page": "Trang bị xóa",
++ "Discard crop area": "Bỏ vùng cắt",
++ "Drag a box where the field goes, or click to place one. Drag fields to move them; double-click one for its properties.": "Kéo khung để tạo ô, hoặc bấm để đặt. Kéo ô để di chuyển, bấm đúp để chỉnh.",
++ "Drag a box where the signature should appear, or click an empty signature field.": "Kéo khung nơi chữ ký hiện ra, hoặc bấm vào ô chữ ký trống.",
++ "Drag from the spot the comment points at to where its box goes.": "Kéo từ chỗ cần chỉ tới nơi đặt khung ghi chú.",
++ "Drag from the tail to the tip of the arrow. Hold Shift to snap to 45 degrees.": "Kéo từ đuôi tới đầu mũi tên. Giữ Shift để thẳng góc 45 độ.",
++ "Drag over the part of the page to keep, then choose which pages to crop.": "Kéo khung phần cần giữ, rồi chọn các trang cần cắt.",
++ "Drag over the text or area that should open a web address or another page.": "Kéo qua chữ hoặc vùng cần gắn liên kết.",
++ "Drag to move through the pages. Hold Space with any tool to do the same.": "Kéo để cuộn trang. Ở công cụ khác, giữ phím cách để làm như vậy.",
++ "Draw on the page; each stroke becomes a comment you can move or delete.": "Vẽ lên trang. Mỗi nét là một ghi chú, di chuyển hoặc xóa được.",
++ "Each page becomes a picture with its annotations. One page downloads as a file; several download together as a ZIP.": "Mỗi trang thành một ảnh, kèm ghi chú. Nhiều trang thì tải về một file ZIP.",
++ "Each page prints on its own sheet, scaled to fit. Your browser’s print dialog chooses the printer, paper, and copies.": "Mỗi trang in trên một tờ, tự thu cho vừa. Chọn máy in, khổ giấy, số bản ở hộp in tiếp theo.",
++ "Editing unlocked. The PDF keeps its existing protection.": "Đã mở quyền sửa. PDF vẫn giữ lớp bảo vệ cũ.",
++ "Enter a password to open the PDF, or restrict what readers can do.": "Nhập mật khẩu mở file, hoặc chọn quyền cần hạn chế.",
++ "Enter text to preview the stamp.": "Nhập chữ để xem trước con dấu.",
++ "Enter the permissions password. The password used only to open the PDF cannot lift restrictions.": "Nhập mật khẩu quyền. Mật khẩu chỉ để mở file không gỡ được hạn chế.",
++ "Fix tab order": "Sửa thứ tự phím Tab",
++ "Flattened fields and comments become part of the page: every reader shows them the same way, and nobody can fill, move, or delete them afterwards. Anything that cannot be flattened safely stays in the PDF. Links stay clickable. Undo brings the original back.": "Ô biểu mẫu và ghi chú sẽ dính liền vào trang: máy nào cũng hiện giống nhau, không ai điền, dời hay xóa được nữa. Phần nào không làm phẳng an toàn được thì giữ nguyên. Liên kết vẫn bấm được. Hoàn tác để lấy lại bản cũ.",
++ "For example: Redacted": "Ví dụ: Đã che",
++ "Formatted text that most word processors open.": "Chữ có định dạng, hầu hết trình soạn thảo mở được.",
++ "Full screen is not available here.": "Không bật được toàn màn hình ở đây.",
++ "Hidden information removed. Save or download to keep the cleaned file.": "Đã gỡ thông tin ẩn. Hãy lưu hoặc tải file xuống.",
++ "Including page and Bates numbers": "Gồm số trang và số hồ sơ",
++ "Inserted page": "Trang được chèn",
++ "Keep between 1 and 1,000 pages in the PDF.": "PDF phải có từ 1 đến 1.000 trang.",
++ "Language (for example en-US or fr-CA)": "Ngôn ngữ (ví dụ vi-VN, en-US)",
++ "Leave empty to keep the current password to open.": "Để trống nếu giữ mật khẩu mở file hiện tại.",
++ "Links and actions that open other files or sites": "Liên kết và lệnh mở file hoặc trang web khác",
++ "Local workspace": "Trên máy này",
++ "Mark text, pictures, or areas, then apply to remove them from the file for good.": "Đánh dấu chữ, ảnh hoặc vùng rồi áp dụng để xóa hẳn khỏi file.",
++ "Menu bar": "Thanh menu",
++ "Metadata (author, title, XMP, and the camera, time, and location in photos)": "Thông tin tài liệu (tác giả, tiêu đề, máy ảnh, thời gian và vị trí chụp ảnh)",
++ "Moved page": "Trang bị dời",
++ "Needs manual check": "Cần tự xem lại",
++ "New note text": "Nội dung giấy nhớ mới",
++ "New part before pages": "Tách phần mới trước các trang",
++ "No changes of this kind.": "Không có thay đổi loại này.",
++ "No comments yet. Add a note, or highlight some text, to see it listed here.": "Chưa có ghi chú. Thêm giấy nhớ hoặc tô sáng chữ, chúng sẽ hiện ở đây.",
++ "No files are attached to this PDF. Attach a file to keep it with the document.": "PDF này không có file đính kèm.",
++ "No hidden information of the chosen kinds was found.": "Không tìm thấy thông tin ẩn thuộc các loại đã chọn.",
++ "No new form fields were found. Add fields with the field tools instead.": "Không tìm thấy ô nào mới. Hãy thêm bằng các công cụ tạo ô.",
++ "No problems were found for this level.": "Không có lỗi ở mức này.",
++ "Not everything could be examined. Check these before you share the file:": "Có phần chưa kiểm tra được. Hãy xem lại trước khi gửi file:",
++ "Not everything went as usual. Check these before you share the file:": "Có phần chưa xong như mong đợi. Hãy xem lại trước khi gửi file:",
++ "Not everything went as usual. Check these before you share the files:": "Có phần chưa xong như mong đợi. Hãy xem lại trước khi gửi file:",
++ "Not in the new file": "Không có trong file mới",
++ "Not in the old file": "Không có trong file cũ",
++ "Pages are copied in this order into a new PDF. Form fields are flattened so their values stay visible.": "Các trang được chép theo thứ tự này vào PDF mới. Ô biểu mẫu được làm phẳng để giữ nội dung đã điền.",
++ "Password for the ID file": "Mật khẩu của file chứng thư số",
++ "Password for the processed files": "Mật khẩu cho file kết quả",
++ "Place at page center": "Đặt giữa trang",
++ "Prefix, e.g. ABC": "Tiền tố, ví dụ ABC",
++ "Print production": "In ấn",
++ "Private data of other applications": "Dữ liệu riêng của phần mềm khác",
++ "Put a picture of each page behind its slide (keeps drawings and charts)": "Đặt ảnh trang làm nền slide (giữ hình vẽ, biểu đồ)",
++ "Put {bates} in any position to number the chosen pages, such as ABC000001.": "Đặt {bates} vào vị trí bất kỳ để đánh số hồ sơ, ví dụ ABC000001.",
++ "Read mode. Turn it off in the View menu to show the tools again.": "Chế độ đọc. Tắt trong menu Xem để hiện lại công cụ.",
++ "Remove the password before signing with a certificate. Encrypting the file again would invalidate the signature.": "Hãy gỡ mật khẩu trước khi ký số. Mã hóa lại sẽ làm chữ ký mất hiệu lực.",
++ "Repeat overlay text to fill the area": "Lặp chữ cho kín vùng",
++ "Require a password to open the PDF, or limit what others can do with it.": "Đặt mật khẩu mở file, hoặc hạn chế quyền của người khác.",
++ "Rich text": "Văn bản định dạng",
++ "Run the check to see how well this PDF works with screen readers and other assistive technology.": "Chạy kiểm tra để biết PDF này hợp với trình đọc màn hình đến đâu.",
++ "Scale: one page unit stands for": "Tỉ lệ: một đơn vị trên trang ứng với",
++ "Select pages in the grid, then rotate, move, insert, extract, or delete them. Drag pages to reorder.": "Chọn trang trong lưới rồi xoay, dời, chèn, trích hoặc xóa. Kéo trang để đổi thứ tự.",
++ "Select text, an image, a shape, or a comment to edit its properties.": "Chọn chữ, ảnh, hình hoặc ghi chú để chỉnh.",
++ "Select text, then choose Highlight selection. Use Area for scanned pages.": "Bôi đen chữ rồi bấm Tô sáng phần chọn. Trang scan thì dùng Vùng.",
++ "Select text, then choose Mark selection for redaction. Choose Area to drag over pictures or any part of the page.": "Bôi đen chữ rồi bấm Đánh dấu phần chọn để che. Chọn Vùng để kéo qua ảnh hoặc chỗ bất kỳ.",
++ "Set alternate text…": "Đặt mô tả ảnh…",
++ "Set tab order": "Đặt thứ tự phím Tab",
++ "Set the document language…": "Đặt ngôn ngữ tài liệu…",
++ "Set the document title…": "Đặt tiêu đề tài liệu…",
++ "Show list of changes": "Hiện danh sách thay đổi",
++ "Showing or hiding a layer changes the view only.": "Hiện hoặc ẩn lớp chỉ đổi cách xem.",
++ "Sign or certify with a digital ID, and check the signatures already in the PDF.": "Ký hoặc chứng nhận bằng chứng thư số, và kiểm tra chữ ký có sẵn.",
++ "Text is locked for this note.": "Giấy nhớ này bị khóa chữ.",
++ "Text recognition could not start. Check the connection and try again.": "Chưa khởi động được phần nhận dạng. Hãy thử lại.",
++ "The PDF is encrypted with AES-256 when you download or save it. Passwords stay in this tab only.": "PDF được mã hóa AES-256 khi tải hoặc lưu. Mật khẩu chỉ nằm trong thẻ này.",
++ "The chosen pages are saved as a new PDF on this device. Form fields in them become fixed page content.": "Các trang đã chọn được lưu thành PDF mới trên máy. Ô biểu mẫu trong đó không điền tiếp được nữa.",
++ "The parts are saved on this device in one ZIP file. Form fields in them become fixed page content.": "Các phần được lưu trong một file ZIP. Ô biểu mẫu trong đó không điền tiếp được nữa.",
++ "The password is not right for this digital ID file.": "Mật khẩu của file chứng thư số chưa đúng.",
++ "The signed PDF is the version on screen now. Any later edit here will invalidate the signature, so sign last.": "Bản được ký là bản đang hiện. Sửa sau khi ký sẽ làm chữ ký mất hiệu lực, nên hãy ký sau cùng.",
++ "The stamp lands in the middle of the page, selected, ready to drag, resize, or recolor.": "Con dấu hiện giữa trang, kéo được, đổi cỡ và đổi màu được.",
++ "There were no new comments to import.": "Không có ghi chú mới để nhập.",
++ "These pages already have text, so there was nothing to recognize.": "Các trang này đã có chữ nên không cần nhận dạng.",
++ "These pictures would add up to more than 1 GB. Choose fewer pages, a lower resolution, or JPEG.": "Tổng dung lượng ảnh vượt 1 GB. Hãy chọn ít trang hơn, độ nét thấp hơn hoặc JPEG.",
++ "This PDF has document permissions. Select Protected to view them or unlock editing.": "PDF này có hạn chế quyền. Bấm Đã bảo vệ để xem hoặc mở quyền sửa.",
++ "This PDF has document restrictions. Enter its permissions password to unlock all editing or change its protection.": "PDF này bị hạn chế quyền. Nhập mật khẩu quyền để sửa hoặc đổi cách bảo vệ.",
++ "This PDF has no fields to fill in. Sign its signature fields with Sign with a certificate.": "PDF này không có ô để điền. Các ô chữ ký thì ký bằng chứng thư số.",
++ "This PDF has no fillable fields. Use Text to write on the page.": "PDF này không có ô để điền. Dùng Chữ để viết lên trang.",
++ "This PDF is an XFA form, which can be filled in only in Adobe Acrobat or Adobe Reader. Use Text to write on the page.": "Biểu mẫu này thuộc loại XFA, chỉ Adobe Acrobat hoặc Reader điền được. Ở đây có thể dùng Chữ để viết lên trang.",
++ "This attachment could not be read.": "Không đọc được file đính kèm này.",
++ "This check covers the PDF/A rules that matter most in practice; a dedicated validator checks every clause.": "Phần này kiểm tra các quy tắc PDF/A quan trọng nhất, chưa phải tất cả điều khoản.",
++ "This digital ID could not be used.": "Không dùng được chứng thư số này.",
++ "This document is certified and allows no changes, so it cannot be signed.": "Tài liệu đã được chứng nhận và không cho thay đổi nên không ký thêm được.",
++ "This export would exceed the 100 MB PDF limit. Reduce file size before saving or downloading.": "File sẽ vượt 100 MB. Hãy giảm dung lượng trước khi lưu hoặc tải.",
++ "This link points nowhere in the PDF.": "Liên kết này không trỏ tới đâu.",
++ "This name could not be used.": "Không dùng được tên này.",
++ "This page could not be prepared for printing.": "Không chuẩn bị in được trang này.",
++ "This page could not be rendered. Try another page or reopen the PDF.": "Không hiện được trang này. Thử trang khác hoặc mở lại PDF.",
++ "This page could not be turned into a picture.": "Không chuyển được trang này thành ảnh.",
++ "This text cannot yet be edited. Choose an empty area to add text.": "Chưa sửa được chữ này. Hãy bấm chỗ trống để thêm chữ.",
++ "Trim these margins from the edges of the page as you see it. The content stays in the file; Remove crop shows the full page again.": "Cắt lề theo trang đang nhìn thấy. Nội dung vẫn còn trong file, bấm Bỏ cắt để hiện lại toàn trang.",
++ "Type any size in points, such as 14.": "Gõ cỡ chữ bất kỳ, ví dụ 14.",
++ "Use a different permissions password. These passwords are equivalent in the PDF, so the open password would lift the restrictions.": "Hãy dùng mật khẩu quyền khác với mật khẩu mở file, nếu không ai mở được cũng gỡ được hạn chế.",
++ "Use a password of at least 6 characters for the ID file.": "Mật khẩu file chứng thư số cần ít nhất 6 ký tự.",
++ "Use at least 6 characters. The new ID is downloaded as a .p12 file protected by this password, so you can sign with it again. Others see it as self-signed until they trust it.": "Ít nhất 6 ký tự. Chứng thư mới được tải về dạng .p12, có mật khẩu này bảo vệ, để dùng lại lần sau. Người khác sẽ thấy đây là chứng thư tự tạo, chưa được bên thứ ba xác nhận.",
++ "View permissions or unlock editing with the permissions password.": "Xem quyền, hoặc mở quyền sửa bằng mật khẩu quyền.",
++ "Window shows the name stored in the document, not the file name": "Cửa sổ hiện tiêu đề tài liệu thay cho tên file",
++ "Work locally, or sign in to save PDFs in your Puter cloud.": "File nằm trên máy này.",
++ "Write into any of the six places. {page}, {pages}, {date}, {title}, {file}, and {bates} are filled in for each page.": "Viết vào bất kỳ ô nào trong sáu ô. {page}, {pages}, {date}, {title}, {file} và {bates} được điền tự động cho từng trang.",
++ "You can undo this while the PDF is open. Once saved, the removed content cannot be recovered.": "Có thể hoàn tác khi file còn mở. Lưu rồi thì phần đã xóa không lấy lại được.",
++ "Use Text to click and edit supported existing text, or add text in an empty area. Compatible paragraphs reflow within their column. Marks and images become part of the page. Deleting text is not redaction: use Redact a PDF to remove content for good. Scan & OCR recognizes English text on the device. Password-protected PDFs open with their password and are encrypted again when saved; certificate-secured files are unsupported. Editing a signed PDF invalidates its signatures; sign last.": "Chọn Chữ để sửa chữ có sẵn hoặc thêm chữ vào chỗ trống. Xóa chữ chưa phải là che thông tin: muốn xóa hẳn hãy dùng Che thông tin. PDF có mật khẩu mở bằng mật khẩu đó và được mã hóa lại khi lưu. File bảo vệ bằng chứng thư số chưa mở được. Sửa PDF đã ký làm chữ ký mất hiệu lực, nên hãy ký sau cùng.",
++ "Bold, italic, underline while editing text": "Đậm, nghiêng, gạch chân khi sửa chữ",
++ "Cancel the text being edited": "Hủy sửa chữ",
++ "Delete the selected text, comment or object": "Xóa chữ, ghi chú hoặc đối tượng đang chọn",
++ "Edit the selected text": "Sửa chữ đang chọn",
++ "Move the pages while held": "Kéo trang khi giữ phím",
++ "Save the text, note or reply being written": "Lưu chữ, giấy nhớ hoặc trả lời đang viết",
++ "Select all the text on the page": "Chọn mọi chữ trên trang",
++ "Search PDFs in this browser": "Tìm PDF"
++};
++const PATTERNS = [
++  [/^No fields on page (\d+)$/, 'Trang $1 chưa có ô nào'], [/^This PDF is (.+?)\. Pictures are shrunk .*$/, 'PDF này nặng $1. Ảnh được thu về độ nét đã chọn và lưu dạng JPEG. Chữ, hình vẽ và ô biểu mẫu vẫn nét. Hoàn tác để lấy lại bản cũ.'],
++  [/^(\d+) of (\d+) pages? selected$/, 'Đã chọn $1 trên $2 trang'],
++  [/^Close (.+) panel$/, 'Đóng bảng bên'], [/^(.+) panel$/, 'Bảng bên'],
++  [/^Click each corner of the (?:area|path); double-click.*$/, 'Bấm từng góc; bấm đúp hoặc Enter để xong, Esc để làm lại.'], [/^Signed in as .*$/, 'File nằm trên máy này.'], [/^(\d+) PDFs, downloaded together as a ZIP\.$/, '$1 PDF, tải về trong một file ZIP.'], [/^(\d+) matching PDFs?$/, '$1 PDF phù hợp'],
++  [/^Page (\S+) \((\d+) of (\d+)\)$/, 'Trang $1 ($2 trên $3)'], [/^Page (\d+) of (\d+)(…?)$/, 'Trang $1 trên $2$3'], [/^Page (\S+)$/, 'Trang $1'], [/^Page (\d+) actions$/, 'Thao tác với trang $1'],
++  [/^Page (\d+): (.*)$/, 'Trang $1: $2'], [/^Page number \(1 to (\d+)\)$/, 'Số trang (1 đến $1)'], [/^(After|Insert after) page (\d+)$/, 'Sau trang $2'], [/^All (\d+) pages cropped\.$/, 'Đã cắt $1 trang.'], [/^All pages \((\d+)\)$/, 'Tất cả trang ($1)'],
++  [/^Choose a page between 1 and (\d+)\.$/, 'Hãy chọn trang từ 1 đến $1.'], [/^Choose a (?:PDF|file) smaller than (\d+) MB\.$/, 'Hãy chọn file nhỏ hơn $1 MB.'], [/^Comments \((\d+)\)$/, 'Ghi chú ($1)'], [/^Current page (?:\S+ )?\((\d+)\)$/, 'Trang hiện tại ($1)'],
++  [/^Delete (\d+) pages\?$/, 'Xóa $1 trang?'], [/^Delete page (\d+)$/, 'Xóa trang $1'], [/^Delete (.+) from .+\? This cannot be undone\.$/, 'Xóa $1? Không lấy lại được.'], [/^Each page as its own PDF \((\d+) files\)$/, 'Mỗi trang một PDF ($1 file)'],
++  [/^Export to (.+)$/, 'Xuất sang $1'], [/^Exporting to (.+)$/, 'Đang xuất sang $1'], [/^Exported to (.+)\.$/, 'Đã xuất sang $1.'], [/^File size reduced from (.+) to (.+)\.$/, 'Đã giảm từ $1 còn $2.'], [/^Go to page (\d+)(.*)$/, 'Tới trang $1$2'],
++  [/^Link to page (.+)$/, 'Liên kết tới trang $1'], [/^New file: (.+)$/, 'File mới: $1'], [/^Old file: (.+)$/, 'File cũ: $1'], [/^Opening (.+)…$/, 'Đang mở $1…'], [/^Page (\d+) downloaded as a new PDF\.$/, 'Đã tải trang $1 thành PDF mới.'],
++  [/^Preparing page (\d+) of (\d+)…$/, 'Đang chuẩn bị trang $1 trên $2…'], [/^Reading pages \((\d+) of (\d+)\)…$/, 'Đang đọc trang ($1 trên $2)…'], [/^Recognizing page (\d+) \((\d+) of (\d+)\)…$/, 'Đang nhận dạng trang $1 ($2 trên $3)…'],
++  [/^Recognized ([\d.,]+) words? on (\d+) pages?\. The text can now be searched and selected\.$/, 'Đã nhận dạng $1 từ trên $2 trang. Giờ có thể tìm và chọn chữ.'], [/^Recognized text removed from (\d+) pages?\.$/, 'Đã gỡ lớp chữ nhận dạng ở $1 trang.'],
++  [/^Rendering page (\d+) of (\d+)…$/, 'Đang dựng trang $1 trên $2…'], [/^Renamed to (.+)\.$/, 'Đã đổi tên thành $1.'], [/^Rotate page (\d+) clockwise$/, 'Xoay phải trang $1'], [/^Rotate page (\d+) counterclockwise$/, 'Xoay trái trang $1'],
++  [/^Saved a copy as (.+)\.$/, 'Đã lưu bản sao: $1.'], [/^Saved to \S+ as (.+)\.$/, 'Đã lưu: $1.'], [/^Remove (.+) from this PDF\? You can undo this while the PDF is open\.$/, 'Gỡ $1 khỏi PDF này? Có thể hoàn tác khi file còn mở.'], [/^Page numbers added to (.+)\.$/, 'Đã đánh số trang.'], [/^Watermark added to (.+)\.$/, 'Đã đóng watermark.'],
++  [/^(\d+) of (\d+)$/, '$1 trên $2'], [/^(\d+) pages?$/, '$1 trang'], [/^(\d+) (?:match|matches)$/, '$1 kết quả'],
++];
++export const T = (text) => {
++  if (typeof text !== 'string' || text.length < 2) return text;
++  if (Object.hasOwn(WORDS, text)) return WORDS[text];
++  const keys = /^(.+?)( \((?:Ctrl|Alt|Shift|[⌘⌥⇧]|F\d|Esc|Enter|Delete)[^)]*\))$/.exec(text);
++  if (keys) return T(keys[1]) + keys[2];
++  for (const [from, to] of PATTERNS) if (from.test(text)) return text.replace(from, to);
++  return text;
++};
++/** Text set later on the same node goes through T as well. */
++const slot = globalThis.Node && Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
++export const speak = (node) =>
++  Object.defineProperty(node, 'textContent', { get() { return slot.get.call(this); }, set(text) { slot.set.call(this, T(text)); } });
+--- a/src/pdf/src/main.js
++++ a/src/pdf/src/main.js
+@@ -1,3 +1,4 @@
++import { speak } from './lib/vi.js';
+ import './style.css';
+ import './shell/shell.css';
+ import './glass-icons.css';
+@@ -119,7 +120,7 @@
+   else if (profileOnly && !resetCloud) {
+     // Resolving the desktop's existing session must preserve library work in progress.
+     const label = root.querySelector('.account-label');
+-    if (label) label.textContent = label.title = account?.username || 'Local workspace';
++    if (label) label.textContent = label.title = '';
+   } else if (!loading) showHome({ accountRefresh: true });
+ }
+ /** SDK auth profiles can arrive out of order. Verify its current session before adopting one. */
+@@ -246,7 +247,7 @@
+ function settings() {
+   // Settings holds the account, as the account menu does elsewhere: the Apps panel gives way.
+   closeAppsPanel();
+-  const accountSummary = el('p', { class: 'muted' });
++  const accountSummary = speak(el('p', { class: 'muted' }));
+   const accountActions = el('div', { class: 'stack' });
+   const select = el(
+     'select',
+@@ -861,7 +862,7 @@
+   const generation = ++homeGeneration;
+   const list = el('div', { class: 'file-list' });
+   // What a search found, for screen readers, which otherwise hear nothing as the rows change.
+-  const searchStatus = el('p', { class: 'sr-only', role: 'status' });
++  const searchStatus = speak(el('p', { class: 'sr-only', role: 'status' }));
+   let files = [],
+     loadGeneration = 0,
+     filter = '',
+@@ -1368,6 +1369,19 @@
+   if (dialogOpen()) return toast('Close this dialog to open a dropped file.', { error: true });
+   run(() => openFiles(files))();
+ });
++// appvp: PDF Studio frames this app. It hands a PDF over to edit, and asks for the open one back.
++window.addEventListener('message', (e) => {
++  if (window.parent === window || e.source !== window.parent || !e.data?.appvp) return;
++  const { appvp, name, bytes, path } = e.data;
++  if (appvp === 'mo-pdf')
++    run(() => openDocument(async () => new Uint8Array(bytes), name || 'Untitled.pdf', path || null))();
++  if (appvp === 'lay-pdf')
++    Promise.resolve(editor ? editor.copyBytes() : null).then(
++      (copy) => window.parent.postMessage({ appvp: 'pdf', name: editor?.name, bytes: copy }, '*'),
++      (error) => window.parent.postMessage({ appvp: 'pdf', error: error.message }, '*'),
++    );
++});
++if (window.parent !== window) window.parent.postMessage({ appvp: 'san-sang' }, '*');
+ window.addEventListener('hashchange', () => {
+   if (location.hash !== LIBRARY_HASH || !editor) return;
+   run(async () => {
+@@ -1390,16 +1404,8 @@
+ // Nobody has to sign in to work: the app opens straight into a blank PDF (or the library at
+ // its own URL), and Puter is asked for a sign-in at the first action that needs the cloud.
+ async function start() {
+-  if (location.hash === LIBRARY_HASH) {
+-    showHome();
+-    return;
+-  }
+-  try {
+-    await openDocument(newBlankPdf, 'Untitled.pdf');
+-  } catch (e) {
+-    if (!editor && !loading) showHome();
+-    toast(e.message || 'Something went wrong. Please try again.', { error: true });
+-  }
++  // appvp: open on the library, where a PDF can be picked, instead of a blank page.
++  showHome();
+ }
+ start();
+ // The SDK script is async, so the workspace renders before it arrives and the account state
+--- a/src/pdf/src/ocr-engine.js
++++ a/src/pdf/src/ocr-engine.js
+@@ -154,7 +154,7 @@
+   const paths = browser
+     ? {
+         workerPath: workerPath ?? folder('worker.min.js'),
+-        corePath: corePath ?? folder('core/'),
++        corePath: corePath ?? folder('core/tesseract-core-simd-lstm.wasm.js'),
+         langPath: langPath ?? folder('lang/'),
+       }
+     : { langPath: langPath ?? folder('lang/') };
+--- a/src/pdf/src/organize-view.js
++++ a/src/pdf/src/organize-view.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, icon, iconButton, button, formatShortcut, ariaShortcut } from './lib/ui.js';
+ import { openMenu } from './lib/menu.js';
+ 
+@@ -322,9 +323,11 @@
+       onSelectionChange?.(chosen);
+     }
+     const n = selected.size;
+-    status.textContent = n
+-      ? `${n} of ${count()} ${count() === 1 ? 'page' : 'pages'} selected`
+-      : `${count()} ${count() === 1 ? 'page' : 'pages'}`;
++    status.textContent = T(
++      n
++        ? `${n} of ${count()} ${count() === 1 ? 'page' : 'pages'} selected`
++        : `${count()} ${count() === 1 ? 'page' : 'pages'}`,
++    );
+     const busy = isBusy();
+     // The buttons on each tile follow the same rules as the toolbar's, so a page that cannot
+     // be turned or deleted does not offer to be.
+--- a/src/pdf/src/properties-panel.js
++++ a/src/pdf/src/properties-panel.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, icon } from './lib/ui.js';
+ 
+ /** A stable home for selection settings, independent of page coordinates and zoom. */
+@@ -48,7 +49,7 @@
+     show(key, label, panel) {
+       const replacing = owner !== key || content.firstChild !== panel;
+       owner = key;
+-      title.textContent = label;
++      title.textContent = T(label);
+       root.classList.remove('is-empty');
+       // Refreshed controls in the same panel must keep their visible scroll position.
+       if (replacing) {
+@@ -59,7 +60,7 @@
+     clear(key) {
+       if (owner !== key) return;
+       owner = null;
+-      title.textContent = 'Properties';
++      title.textContent = T('Properties');
+       root.classList.add('is-empty');
+       content.replaceChildren(empty);
+     },
+--- a/src/pdf/src/shell/tools-panel.js
++++ a/src/pdf/src/shell/tools-panel.js
+@@ -1,3 +1,4 @@
++import { T } from '../lib/vi.js';
+ import { el, formatShortcut, icon, iconButton } from '../lib/ui.js';
+ import { toolIcon } from './icons.js';
+ 
+@@ -173,7 +174,7 @@
+     back.hidden = !tool;
+     headIcon.hidden = !tool;
+     headIcon.replaceChildren(...(tool ? [toolIcon(tool.icon || tool.id, 20)] : []));
+-    heading.textContent = tool ? tool.label : 'All tools';
++    heading.textContent = T(tool ? tool.label : 'All tools');
+     root.dataset.tool = tool ? tool.id : 'all';
+     if (tool) renderTool(tool);
+     else renderList();
+--- a/src/pdf/src/signature-dialog.js
++++ a/src/pdf/src/signature-dialog.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, button, modal, toast } from './lib/ui.js';
+ import {
+   smoothStroke,
+@@ -358,7 +359,7 @@
+           message = error.message;
+         }
+       }
+-      typeStatus.textContent = message;
++      typeStatus.textContent = T(message);
+       if (message) nameInput.setAttribute('aria-invalid', 'true');
+       else nameInput.removeAttribute('aria-invalid');
+     }
+--- a/src/pdf/src/signatures-panel.js
++++ a/src/pdf/src/signatures-panel.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, icon, button } from './lib/ui.js';
+ 
+ /**
+@@ -200,7 +201,7 @@
+       if (!summary) return;
+       root.className = `signature-bar tone-${summary.tone}`;
+       glyph.replaceChildren(icon(summary.tone === 'good' ? 'Check' : 'Info', 15));
+-      text.textContent = summary.text;
++      text.textContent = T(summary.text);
+     },
+   };
+ }
+--- a/src/pdf/src/stamp-dialog.js
++++ a/src/pdf/src/stamp-dialog.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { el, button, modal, toast } from './lib/ui.js';
+ import { MAX_STAMP_TEXT, STAMP_PRESETS, loadStampFont, stampOutline } from './core/stamp.js';
+ import { fitSignature } from './core/signature.js';
+@@ -73,7 +74,7 @@
+       ctx.clearRect(0, 0, width, height);
+       const value = text.value.trim();
+       previewStatus.hidden = false;
+-      previewStatus.textContent = value ? 'Loading preview…' : 'Enter text to preview the stamp.';
++      previewStatus.textContent = T(value ? 'Loading preview…' : 'Enter text to preview the stamp.');
+       if (!value) return;
+       try {
+         const [{ default: fontkit }, bytes] = await font();
+@@ -105,7 +106,7 @@
+         ctx.stroke();
+         previewStatus.hidden = true;
+       } catch (error) {
+-        if (current()) previewStatus.textContent = error.message;
++        if (current()) previewStatus.textContent = T(error.message);
+       }
+     };
+     const sync = () => {
+--- a/src/pdf/src/text-line-input.js
++++ a/src/pdf/src/text-line-input.js
+@@ -1,3 +1,4 @@
++import { T } from './lib/vi.js';
+ import { paragraphLayout } from './paragraph-layout.js';
+ import { groupLineHeight } from './core/text-group.js';
+ import { cjkDraftFace, fallbackDraftFace } from './text-fonts.js';
+@@ -20,7 +21,7 @@
+   input.contentEditable = 'true';
+   input.className = 'page-text-input text-line-input';
+   input.setAttribute('role', 'textbox');
+-  input.setAttribute('aria-label', 'Edit text');
++  input.setAttribute('aria-label', T('Edit text'));
+   input.setAttribute('aria-multiline', 'true');
+   input.spellcheck = true;
+   for (const fragment of group.segments) {
+--- a/src/pdf/vite.config.js
++++ a/src/pdf/vite.config.js
+@@ -10,13 +10,12 @@
+ // tessdata_best_int (integer-quantized "best"), a good balance of size and accuracy.
+ const ocrAssets = {
+   'worker.min.js': 'node_modules/tesseract.js/dist/worker.min.js',
+-  'core/tesseract-core-relaxedsimd-lstm.wasm.js':
+-    'node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js',
+   'core/tesseract-core-simd-lstm.wasm.js':
+     'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+-  'core/tesseract-core-lstm.wasm.js': 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js',
+   'lang/eng.traineddata.gz':
+     'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz',
++  'lang/vie.traineddata.gz':
++    'node_modules/@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz',
+   'LICENSE-tesseract.js.md': 'node_modules/tesseract.js/LICENSE.md',
+   'LICENSE-tesseract.js-core.txt': 'node_modules/tesseract.js-core/LICENSE',
+ };
+--- a/src/documents/src/appvp-convert.js
++++ a/src/documents/src/appvp-convert.js
+@@ -0,0 +1,57 @@
++/*
++ * appvp: Word -> PDF without the editor's interface. Opens a .docx with this app's own layout
++ * engine and writes its pages as real PDF text, lines and pictures (pdf-canvas.js).
++ */
++import { openCanvasDocument } from './engine/open-document.js';
++import { registerRevisionAuthors } from './engine/revisions.js';
++import { CanvasEditor } from './engine/canvas-editor.js';
++import { pageLinks, pageOutline } from './lib/pdf-export.js';
++import { PdfJob, FontBook } from 'appvp-pdf-canvas';
++
++const PX = 0.75;
++/** The pages of an open document as a PDF: its text, lines and pictures, with links and headings. */
++async function enginePages(engine, book, { title, onProgress = () => {} }) {
++  const job = await PdfJob.start(book), before = engine.sheetFactory;
++  try {
++    engine.sheetFactory = () => job.canvas();
++    const count = engine.printLayout().layout.pages.length, sizes = [], pages = [];
++    for (let i = 0; i < count; i++) {
++      const cv = engine.printSheets([i])[i], g = engine.printedLayout.layout.pages[i];
++      sizes.push(g);
++      pages.push(await job.page(cv, { W: g.width * PX, H: g.height * PX, k: g.width * PX / cv.width }));
++      cv.real.width = cv.real.height = 0; onProgress(i + 1, count);
++    }
++    const { layout } = engine.printedLayout, paragraphs = engine.model.paragraphs; let outline = [];
++    try {
++      for (const l of pageLinks(paragraphs, layout)) if (pages[l.page]) {
++        const H = sizes[l.page].height, rect = [l.x * PX, (H - l.y - l.height) * PX, (l.x + l.width) * PX, (H - l.y) * PX];
++        if (l.target) job.link(pages[l.page], rect, { uri: l.target }); else if (pages[l.dest.page]) job.link(pages[l.page], rect, { page: pages[l.dest.page], y: (sizes[l.dest.page].height - l.dest.y) * PX });
++      }
++    } catch (e) { console.warn('links', e); }
++    try { outline = pageOutline(paragraphs, layout).map(o => ({ level: Math.max(1, o.level || 1), title: o.title, page: o.page + 1 })); } catch (e) { console.warn('outline', e); }
++    if (title) job.doc.setTitle(title);
++    return { bytes: await job.doc.save({ useObjectStreams: true }), pages: count, outline };
++  } finally { job.stop(); engine.sheetFactory = before; }
++}
++/** For the editor's own Save as PDF, which already has the document open. */
++export async function engineToPdf(engine, { fonts, title }) {
++  await engine.fontRefresh;
++  return enginePages(engine, new FontBook(new URL(fonts, document.baseURI).href), { title });
++}
++export async function wordToPdf(bytes, { fonts, title = '', onProgress = () => {} } = {}) {
++  const book = new FontBook(new URL(fonts, document.baseURI).href), unwatch = book.watch(), host = document.createElement('div');
++  host.style.cssText = 'position:fixed;left:-20000px;top:0;width:900px;height:900px;overflow:auto;visibility:hidden';
++  document.body.append(host);
++  // The engine's fallback face, which the editor's stylesheet declares.
++  if (![...document.fonts].some(f => f.family.replace(/["']/g, '') === 'Canvas Noto Sans')) await Promise.all([['NotoSans.ttf', 'normal'], ['NotoSans-Italic.ttf', 'italic']].map(async ([file, style]) => document.fonts.add(await new FontFace('Canvas Noto Sans', `url("${new URL(fonts + file, document.baseURI).href}")`, { weight: '100 900', style }).load())));
++  let engine;
++  try {
++    const { pkg, images, measure } = await openCanvasDocument(new Blob([bytes]), { beforeLayout: p => registerRevisionAuthors(p.paragraphs) });
++    engine = new CanvasEditor(host, { paragraphs: pkg.paragraphs, pageSettings: pkg.pageSettings, numbering: pkg.numbering, styles: pkg.styles, tables: pkg.tables, pageStories: pkg.pageStories, comments: null, assets: pkg.assets, drawingLayouts: pkg.drawingLayouts, images, measure, readOnly: !!pkg.readOnly });
++    await engine.fontRefresh; await document.fonts.ready;
++    const r = await enginePages(engine, book, { title, onProgress });
++    return { ...r, issues: [...(pkg.previewIssues || [])] };
++  } finally { unwatch(); try { engine?.destroy?.(); } catch { /* đã đóng */ } host.remove(); }
++}
++globalThis.appvpWordToPdf = wordToPdf;
++globalThis.appvpEngineToPdf = engineToPdf;
+--- a/src/documents/src/engine/canvas-editor.js
++++ a/src/documents/src/engine/canvas-editor.js
+@@ -962,7 +962,8 @@
+     const count = this.layout.pages.length, sheets = new Array(count);
+     const chosen = pages ? [...new Set(pages)].filter(index => Number.isInteger(index) && index >= 0 && index < count).sort((a, b) => a - b) : [...sheets.keys()];
+     for (const index of chosen) {
+-      const geometry = this.layout.pages[index], canvas = document.createElement('canvas');
++      // appvp: a PDF export supplies its own canvas, which records text and lines instead of pixels.
++      const geometry = this.layout.pages[index], canvas = this.sheetFactory?.() ?? document.createElement('canvas');
+       canvas.className = 'document-page';
+       canvas.style.width = `${geometry.width}px`; canvas.style.height = `${geometry.height}px`;
+       ({ width: canvas.width, height: canvas.height } = pageBackingSize(geometry.width, geometry.height, 2));
+--- a/src/documents/src/engine/script-font-size.js
++++ a/src/documents/src/engine/script-font-size.js
+@@ -76,7 +76,7 @@
+         // Canvas Noto Sans is loaded by canvas.css, outside the dynamic face
+         // registry. Read those same assets, never an installed namesake.
+         const bundled=isBundledFont(name);
+-        const faces=bundled?['NotoSans.ttf','NotoSans-Italic.ttf'].map(file=>({source:`url("/fonts/${file}")`})) : canvasFontSources(name);
++        const faces=bundled?['NotoSans.ttf','NotoSans-Italic.ttf'].map(file=>({source:`url(${JSON.stringify(new URL(`fonts/${file}`,new URL(import.meta.env.BASE_URL,document.baseURI)).href)})`})) : canvasFontSources(name);
+         let sources=bundled?[]:await localFamilyFaceMetadata(name);
+         if(!sources.length)sources=(await Promise.all(faces.map(async face=>{
+           const match=/^url\(("(?:\\.|[^"\\])*")\)$/.exec(face.source);
+--- a/src/documents/src/lib/pdf-export.js
++++ a/src/documents/src/lib/pdf-export.js
+@@ -284,6 +284,12 @@
+ /** Export the editor's document as a PDF Blob. */
+ export async function exportPdf(engine, { title, batch = PDF_BATCH_PAGES } = {}) {
+   await engine.fontRefresh;
++  // appvp: real text and lines instead of a picture of each page, through the PDF app's writer.
++  try {
++    if (!globalThis.appvpEngineToPdf) await new Promise((resolve, reject) => { const s = document.createElement('script'); s.src = '../pdf-studio/word.js'; s.onload = resolve; s.onerror = reject; document.head.append(s); });
++    const { bytes } = await globalThis.appvpEngineToPdf(engine, { fonts: 'fonts/', title });
++    return new Blob([bytes], { type: 'application/pdf' });
++  } catch (e) { console.warn('[documents] vector PDF failed, using page pictures', e); }
+   const state = () => [engine.model, engine.model?.revision, engine.session?.revision];
+   // The authored pages printed, even when a screen view (web, draft, read) is showing, as the last painting laid them out.
+   const printed = () => {
+--- a/src/documents/src/views/proofing.js
++++ a/src/documents/src/views/proofing.js
+@@ -7,7 +7,7 @@
+ 
+ const ENABLED_KEY = 'documents:spellcheck';
+ const LIMIT = 3000; // Past this many, a word processor stops marking and says so.
+-export const spellingEnabled = () => { try { return localStorage.getItem(ENABLED_KEY) !== 'off'; } catch { return true; } };
++export const spellingEnabled = () => { /* appvp: off until asked for; there is no Vietnamese dictionary, so every word would be marked. */ try { return localStorage.getItem(ENABLED_KEY) === 'on'; } catch { return false; } };
+ 
+ /**
+  * Spelling as you type and the Spelling pane, for the document body. Words are checked shortly after

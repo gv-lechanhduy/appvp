@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- MH-004 -->
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ứng dụng</title>
+<script src="danh-sach.js"></script>
+<style>:root{color-scheme:light dark}body{margin:0;padding:12px;font:13px/18px system-ui,sans-serif;color:#24224a;background:#fff;display:grid;grid-template-columns:repeat(3,1fr);gap:4px}button{border:0;background:none;color:inherit;font:inherit;padding:10px 4px;border-radius:6px;cursor:pointer}button:hover,button:focus-visible{background:#eef1fc}img{display:block;width:36px;height:36px;margin:0 auto 6px}@media(prefers-color-scheme:dark){body{background:#1a1a30;color:#e8e8fa}button:hover{background:#26274a}}</style></head>
+<body><script>
+APPVP_GROUPS.forEach(function (g) { g[1].forEach(function (a) {
+  var b = document.createElement('button'), i = document.createElement('img'); i.alt = ''; i.src = 'icons/' + a[0] + '.png'; b.append(i, a[1]);
+  b.onclick = function () { var d; try { d = window.top.appvpDesktop; } catch (e) { d = null; } if (d) d.openApp(a[0]); else if (window.top !== window.parent) window.top.postMessage({ appvp: 'mo', id: a[0] }, '*'); else window.open('../index.html#' + a[0], '_blank'); };
+  document.body.append(b);
+}); });
+</script></body></html>
